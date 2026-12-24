@@ -50,7 +50,15 @@ class AgreementSerializer(serializers.ModelSerializer):
     class Meta:
         model = Agreement
         fields = '__all__'
-        read_only_fields = ['submited_date', 'user', 'pdf_agreement_name']
+        read_only_fields = [
+            'submited_date',
+            'user',
+            'pdf_agreement_name',
+            'verification_code',
+            'document_hash',
+            'submitted_ip',
+            'submitted_user_agent',
+        ]
         # The model gives these ImageFields a default, which makes DRF treat
         # them as optional; a signing platform must always receive them.
         extra_kwargs = {

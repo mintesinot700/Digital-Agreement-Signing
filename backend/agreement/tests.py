@@ -471,3 +471,72 @@ class AuditActorAPITest(AgreementTestBase):
         self.assertEqual(delete_log.actor, self.staff)
         self.assertEqual(delete_log.actor_name, self.staff.username)
 
+
+class AgreementVerificationAPITest(AgreementTestBase):
+    def test_submission_generates_hash_code_and_captures_metadata(self):
+        self.client.force_authenticate(user=self.user)
+        payload = base_agreement_payload(
+            self.template.id,
+            document_hash='0' * 64,
+            submitted_ip='1.2.3.4',
+        )
+        res = self.client.post(
+            AGREEMENT_URL,
+            payload,
+            format='multipart',
+            HTTP_X_FORWARDED_FOR='203.0.113.10, 10.0.0.1',
+            HTTP_USER_AGENT='SignFlowTestAgent/1.0',
+        )
+        self.assertEqual(res.status_code, 201)
+        agreement = Agreement.objects.get(pk=res.data['id'])
+        self.assertIsNotNone(agreement.verification_code)
+        self.assertEqual(len(agreement.document_hash), 64)
+        self.assertNotEqual(agreement.document_hash, '0' * 64)
+        self.assertEqual(agreement.document_hash, agreement.compute_document_hash())
+        self.assertEqual(agreement.submitted_ip, '203.0.113.10')
+        self.assertEqual(agreement.submitted_user_agent, 'SignFlowTestAgent/1.0')
+
+    def test_public_verify_endpoint_returns_safe_fields_only(self):
+        self.client.force_authenticate(user=self.user)
+        create_res = self.client.post(
+            AGREEMENT_URL, base_agreement_payload(self.template.id), format='multipart'
+        )
+        self.assertEqual(create_res.status_code, 201)
+        agreement = Agreement.objects.get(pk=create_res.data['id'])
+
+        # Public (unauthenticated) call
+        self.client.force_authenticate(user=None)
+        verify_res = self.client.get(f'/api/verify/{agreement.verification_code}/')
+        self.assertEqual(verify_res.status_code, 200)
+        self.assertTrue(verify_res.data['valid'])
+        self.assertEqual(verify_res.data['verification_code'], str(agreement.verification_code))
+        self.assertEqual(verify_res.data['document_hash'], agreement.document_hash)
+        self.assertEqual(verify_res.data['signer_name'], agreement.your_name)
+        self.assertTrue(len(verify_res.data['events']) >= 1)
+
+        # Ensure private PII fields are never exposed
+        for forbidden_key in (
+            'email_account', 'phone_number', 'address',
+            'profile_photo', 'photo_of_userID', 'signature', 'submitted_ip',
+        ):
+            self.assertNotIn(forbidden_key, verify_res.data)
+
+    def test_public_verify_unknown_code_returns_404(self):
+        import uuid
+        response = self.client.get(f'/api/verify/{uuid.uuid4()}/')
+        self.assertEqual(response.status_code, 404)
+
+    def test_summary_pdf_includes_certificate_page(self):
+        self.client.force_authenticate(user=self.user)
+        create_res = self.client.post(
+            AGREEMENT_URL, base_agreement_payload(self.template.id), format='multipart'
+        )
+        agreement = Agreement.objects.get(pk=create_res.data['id'])
+        pdf_res = self.client.get(f'/api/agreement/{agreement.id}/pdf/')
+        self.assertEqual(pdf_res.status_code, 200)
+        pdf_bytes = b''.join(pdf_res.streaming_content)
+        self.assertTrue(pdf_bytes.startswith(b'%PDF'))
+        # ReportLab writes one /Type /Page object per page (2 pages: Summary + Certificate).
+        self.assertGreaterEqual(pdf_bytes.count(b'/Type /Page\n'), 2)
+
+

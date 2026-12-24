@@ -535,6 +535,32 @@ const AdminDashboard = () => {
                                 <strong>Status</strong>
                                 <span className={`status-badge status-${agreement.status}`}>{(agreement.status_display || agreement.status || 'N/A').toUpperCase()}</span>
                             </div>
+                            {agreement.verification_code && (
+                                <>
+                                    <div className="info-group">
+                                        <strong>Verification Code</strong>
+                                        <span style={{ fontFamily: 'monospace', fontSize: '0.82rem', wordBreak: 'break-all' }}>
+                                            {agreement.verification_code}
+                                        </span>
+                                    </div>
+                                    <div className="info-group">
+                                        <strong>SHA-256 Hash</strong>
+                                        <span style={{ fontFamily: 'monospace', fontSize: '0.78rem', wordBreak: 'break-all' }}>
+                                            {agreement.document_hash || '—'}
+                                        </span>
+                                    </div>
+                                    <div className="info-group">
+                                        <strong>Public Verify Page</strong>
+                                        <a
+                                            href={`/verify/${agreement.verification_code}`}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                        >
+                                            Open Verification Certificate
+                                        </a>
+                                    </div>
+                                </>
+                            )}
                         </div>
                     </div>
                     <div className="signature-column">

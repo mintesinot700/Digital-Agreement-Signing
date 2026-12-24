@@ -5,6 +5,7 @@ from .views import (
     AgreementFileView,
     AgreementListView,
     AgreementPDFDownloadView,
+    AgreementVerifyView,
     MyAgreementsListView,
     pdf_file_view,
     pdf_sample_view,
@@ -22,6 +23,9 @@ urlpatterns = [
     path('agreement/<int:pk>/file/<str:field_name>/', AgreementFileView.as_view(), name="agreement-file"),
     path('agreement/<int:pk>/pdf/', AgreementPDFDownloadView.as_view(), name="agreement-pdf"),
     path('my-agreements/', MyAgreementsListView.as_view(), name="my-agreements"),
+
+    # public verification
+    path('verify/<uuid:verification_code>/', AgreementVerifyView.as_view(), name="agreement-verify"),
 
     # pdf_agreements (templates)
     path('pdf/sample/', pdf_sample_view, name='pdf-sample'),

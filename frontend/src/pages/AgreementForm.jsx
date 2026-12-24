@@ -695,6 +695,7 @@ const AgreementForm = () => {
                     <th>Submitted</th>
                     <th>Status</th>
                     <th>Summary PDF</th>
+                    <th>Verify</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -718,6 +719,18 @@ const AgreementForm = () => {
                         >
                           <FaDownload /> {downloadingPdf === agreement.id ? 'Preparing…' : 'PDF'}
                         </button>
+                      </td>
+                      <td data-label="Verify">
+                        {agreement.verification_code ? (
+                          <Link
+                            to={`/verify/${agreement.verification_code}`}
+                            className="download-pdf-btn"
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Verify
+                          </Link>
+                        ) : '—'}
                       </td>
                     </tr>
                   ))}

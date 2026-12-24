@@ -1,7 +1,11 @@
+import hashlib
+import json
+import re
+import uuid
+
 from django.db import models
 from django.core.validators import RegexValidator, FileExtensionValidator, MinLengthValidator
 from accounts.models import UserAccounts
-import re
 
 
 # Models class for agreemnt form
@@ -211,15 +215,88 @@ class Agreement(models.Model):
         max_length=10,
         choices=STATUS_CHOICES,
         default='pending',
-    ) 
+    )
+
+# Tamper-evident verification record
+    verification_code = models.UUIDField(
+        default=uuid.uuid4,
+        unique=True,
+        editable=False,
+        db_index=True,
+        help_text='Public code used to verify agreement authenticity.',
+    )
+    document_hash = models.CharField(
+        max_length=64,
+        blank=True,
+        default='',
+        help_text='SHA-256 integrity hash computed from agreement details, template PDF, and signature.',
+    )
+    submitted_ip = models.GenericIPAddressField(
+        null=True,
+        blank=True,
+        help_text='Client IP address captured at submission time.',
+    )
+    submitted_user_agent = models.CharField(
+        max_length=500,
+        blank=True,
+        default='',
+        help_text='Client User-Agent captured at submission time.',
+    )
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         # Snapshot the loaded status so signals can detect status changes.
         self._original_status = self.status
 
+    def compute_document_hash(self) -> str:
+        """Compute a SHA-256 hex digest over the canonical agreement payload,
+        template PDF bytes (when available), and signature image bytes."""
+        digest = hashlib.sha256()
+        payload = {
+            'verification_code': str(self.verification_code),
+            'pdf_agreement_id': self.pdf_agreement_id,
+            'pdf_agreement_name': self.pdf_agreement_name or '',
+            'your_name': self.your_name or '',
+            'father_name': self.father_name or '',
+            'grand_father_name': self.grand_father_name or '',
+            'gender': self.gender or '',
+            'address': self.address or '',
+            'city': self.city or '',
+            'nationality': self.nationality or '',
+            'phone_number': self.phone_number or '',
+            'email_account': self.email_account or '',
+        }
+        digest.update(json.dumps(payload, sort_keys=True, ensure_ascii=True).encode('utf-8'))
+
+        # Include template PDF bytes if attached and accessible
+        if self.pdf_agreement_id and self.pdf_agreement and self.pdf_agreement.pdf_file:
+            pdf_field = self.pdf_agreement.pdf_file
+            try:
+                if pdf_field.name not in ('', 'unknown') and pdf_field.storage.exists(pdf_field.name):
+                    with pdf_field.open('rb') as f:
+                        digest.update(b'|PDF|')
+                        digest.update(f.read())
+            except Exception:
+                pass
+
+        # Include signature image bytes if attached and accessible
+        if self.signature and self.signature.name not in ('', 'unknown'):
+            try:
+                if self.signature.storage.exists(self.signature.name):
+                    with self.signature.open('rb') as f:
+                        digest.update(b'|SIG|')
+                        digest.update(f.read())
+            except Exception:
+                pass
+
+        return digest.hexdigest()
+
     def save(self, *args, **kwargs):
+        is_new = self._state.adding
         super().save(*args, **kwargs)
+        if is_new and not self.document_hash:
+            self.document_hash = self.compute_document_hash()
+            Agreement.objects.filter(pk=self.pk).update(document_hash=self.document_hash)
         self._original_status = self.status
 
     def __str__(self):

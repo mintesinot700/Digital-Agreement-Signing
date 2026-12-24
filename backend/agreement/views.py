@@ -17,6 +17,13 @@ from .signals import audit_actor, log_action
 from .serializers import AgreementSerializer, Pdf_agreementSerializer, AuditLogSerializer
 
 
+def _get_client_ip(request):
+    forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
+    if forwarded_for:
+        return forwarded_for.split(',')[0].strip()
+    return request.META.get('REMOTE_ADDR') or None
+
+
 # Create an Agreement by the Authenticated user
 class AgreementCreateView(CreateAPIView):
     parser_classes = (JSONParser, MultiPartParser, FormParser)
@@ -24,8 +31,13 @@ class AgreementCreateView(CreateAPIView):
     serializer_class = AgreementSerializer
 
     def perform_create(self, serializer):
+        user_agent = (self.request.META.get('HTTP_USER_AGENT') or '')[:500]
         with audit_actor(self.request.user):
-            serializer.save(user=self.request.user)
+            serializer.save(
+                user=self.request.user,
+                submitted_ip=_get_client_ip(self.request),
+                submitted_user_agent=user_agent,
+            )
 
 
 # List of the logged-in user's own agreements
@@ -152,7 +164,8 @@ class AgreementPDFDownloadView(APIView):
                 or agreement.user_id == request.user.id):
             return Response({'detail': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
 
-        pdf_bytes = generate_agreement_pdf(agreement)
+        verification_url = request.build_absolute_uri(f'/verify/{agreement.verification_code}')
+        pdf_bytes = generate_agreement_pdf(agreement, verification_url=verification_url)
         log_action(
             agreement,
             'pdf_generated',
@@ -163,6 +176,41 @@ class AgreementPDFDownloadView(APIView):
         response = FileResponse(BytesIO(pdf_bytes), content_type='application/pdf')
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
         return response
+
+
+# Public read-only verification endpoint — confirms agreement authenticity without
+# exposing sensitive PII (email, phone, address, ID photo, profile photo, signature).
+class AgreementVerifyView(APIView):
+    permission_classes = [AllowAny]
+
+    def get(self, request, verification_code):
+        agreement = Agreement.objects.filter(verification_code=verification_code).first()
+        if not agreement:
+            return Response(
+                {'valid': False, 'detail': 'No agreement found for this verification code.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        events = [
+            {
+                'action': entry.action,
+                'action_display': entry.get_action_display(),
+                'timestamp': entry.timestamp,
+            }
+            for entry in AuditLog.objects.filter(agreement_id=agreement.pk).order_by('timestamp')
+        ]
+
+        return Response({
+            'valid': True,
+            'verification_code': str(agreement.verification_code),
+            'document_hash': agreement.document_hash,
+            'agreement_type': agreement.pdf_agreement_name or '—',
+            'signer_name': agreement.your_name,
+            'status': agreement.status,
+            'status_display': agreement.get_status_display(),
+            'submitted_at': agreement.submited_date,
+            'events': events,
+        }, status=status.HTTP_200_OK)
 
 
 class Pdf_agreementCreateView(CreateAPIView):
