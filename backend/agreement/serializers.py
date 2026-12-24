@@ -168,6 +168,16 @@ class AgreementSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         return super().update(instance, validated_data)
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get('request')
+        for field_name in ('profile_photo', 'photo_of_userID', 'signature'):
+            stored = getattr(instance, field_name, None)
+            if instance.pk and stored and getattr(stored, 'name', '') not in ('', 'unknown'):
+                url = f'/api/agreement/{instance.pk}/file/{field_name}/'
+                data[field_name] = request.build_absolute_uri(url) if request else url
+        return data
+
 
 class AuditLogSerializer(serializers.ModelSerializer):
     actor = serializers.CharField(source='actor.username', read_only=True, default=None)

@@ -2,6 +2,7 @@ from django.urls import path
 from .views import (
     AgreementCreateView,
     AgreementDetailView,
+    AgreementFileView,
     AgreementListView,
     AgreementPDFDownloadView,
     MyAgreementsListView,
@@ -18,6 +19,7 @@ urlpatterns = [
     path('agreement/', AgreementCreateView.as_view(), name="agreement-create"),
     path('agreement_list/', AgreementListView.as_view(), name="agreement-list"),
     path('agreement/<int:pk>/', AgreementDetailView.as_view(), name="agreement-datail"),
+    path('agreement/<int:pk>/file/<str:field_name>/', AgreementFileView.as_view(), name="agreement-file"),
     path('agreement/<int:pk>/pdf/', AgreementPDFDownloadView.as_view(), name="agreement-pdf"),
     path('my-agreements/', MyAgreementsListView.as_view(), name="my-agreements"),
 

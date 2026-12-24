@@ -5,7 +5,53 @@ import api, { downloadAuthedFile } from '../api';
 import '../styles/AdminDashboard.css';
 import '../styles/PdfAgreement.css';
 import '../styles/AgreementDetail.css';
-import { ACCESS_TOKEN, REFRESH_TOKEN, IS_ADMIN, API_ENDPOINTS } from '../constants';
+import { ACCESS_TOKEN, IS_ADMIN, API_ENDPOINTS } from '../constants';
+
+// Fetches protected agreement images with the JWT Authorization header.
+const AuthenticatedImage = ({ src, alt, fallbackText, style }) => {
+    const [objectUrl, setObjectUrl] = useState(null);
+    const [failed, setFailed] = useState(false);
+
+    useEffect(() => {
+        if (!src) return undefined;
+        let cancelled = false;
+        let createdUrl = null;
+        setFailed(false);
+        setObjectUrl(null);
+
+        const load = async () => {
+            try {
+                const token = localStorage.getItem(ACCESS_TOKEN);
+                const res = await fetch(src, {
+                    headers: token ? { Authorization: `Bearer ${token}` } : {},
+                    credentials: 'include',
+                });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const blob = await res.blob();
+                createdUrl = URL.createObjectURL(blob);
+                if (!cancelled) {
+                    setObjectUrl(createdUrl);
+                } else {
+                    URL.revokeObjectURL(createdUrl);
+                }
+            } catch (err) {
+                console.error('Protected image failed to load:', src, err);
+                if (!cancelled) setFailed(true);
+            }
+        };
+
+        load();
+        return () => {
+            cancelled = true;
+            if (createdUrl) URL.revokeObjectURL(createdUrl);
+        };
+    }, [src]);
+
+    if (!src) return <span>{fallbackText}</span>;
+    if (failed) return <span>Image failed to load</span>;
+    if (!objectUrl) return <span>Loading...</span>;
+    return <img src={objectUrl} alt={alt} style={style} />;
+};
 
 // PDF Viewer Component
 const PdfViewer = ({ pdfUrl, onClose }) => (
@@ -422,16 +468,6 @@ const AdminDashboard = () => {
             return path.startsWith('http') ? path : `${api.defaults.baseURL}${path}`;
         };
 
-        // Add Authorization header to image requests if needed
-        const imgProps = {
-            onError: (e) => {
-                console.error('Image failed to load:', e.target.src);
-                e.target.src = ''; // Fallback to empty string to avoid broken image icon
-                e.target.alt = 'Image failed to load';
-            },
-            style: { maxWidth: '100%', maxHeight: '200px' }, // Optional: ensure images fit within the box
-        };
-
         return (
             <div className="agreement-detail-content">
                 <div className="detail-grid">
@@ -504,39 +540,30 @@ const AdminDashboard = () => {
                     <div className="signature-column">
                         <div><strong>Signature</strong></div>
                         <div className="signature-box">
-                            {agreement.signature ? (
-                                <img
-                                    src={getImageUrl(agreement.signature)}
-                                    alt="User Signature"
-                                    {...imgProps}
-                                />
-                            ) : (
-                                <span>No signature available</span>
-                            )}
+                            <AuthenticatedImage
+                                src={getImageUrl(agreement.signature)}
+                                alt="User Signature"
+                                fallbackText="No signature available"
+                                style={{ maxWidth: '100%', maxHeight: '200px' }}
+                            />
                         </div> 
                         <div><strong>Profile Photo</strong></div>
                         <div className="signature-box">
-                            {agreement.profile_photo ? (
-                                <img
-                                    src={getImageUrl(agreement.profile_photo)}
-                                    alt="User profile photo"
-                                    {...imgProps}
-                                />
-                            ) : (
-                                <span>No profile photo available</span>
-                            )}
+                            <AuthenticatedImage
+                                src={getImageUrl(agreement.profile_photo)}
+                                alt="User profile"
+                                fallbackText="No profile photo available"
+                                style={{ maxWidth: '100%', maxHeight: '200px' }}
+                            />
                         </div> 
                         <div><strong>Photo of ID</strong></div>
                         <div className="signature-box">
-                            {agreement.photo_of_userID ? (
-                                <img
-                                    src={getImageUrl(agreement.photo_of_userID)}
-                                    alt="User photo of ID"
-                                    {...imgProps}
-                                />
-                            ) : (
-                                <span>No photo of ID available</span>
-                            )}
+                            <AuthenticatedImage
+                                src={getImageUrl(agreement.photo_of_userID)}
+                                alt="User ID document"
+                                fallbackText="No photo of ID available"
+                                style={{ maxWidth: '100%', maxHeight: '200px' }}
+                            />
                         </div>
                     </div>
                 </div>

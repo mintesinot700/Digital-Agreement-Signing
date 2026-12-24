@@ -56,8 +56,7 @@ const AgreementForm = () => {
   const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,}$/;
 
   const handleLogout = () => {
-    localStorage.removeItem(ACCESS_TOKEN);
-    navigate('/login');
+    navigate('/logout');
   };
 
   const fetchMyAgreements = async () => {

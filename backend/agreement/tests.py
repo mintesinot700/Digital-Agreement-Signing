@@ -379,3 +379,95 @@ class PdfFileServeAPITest(AgreementTestBase):
     def test_unknown_template_404(self):
         response = self.client.get('/api/pdf/99999/')
         self.assertEqual(response.status_code, 404)
+
+
+class AgreementFileAPITest(AgreementTestBase):
+    def setUp(self):
+        super().setUp()
+        self.agreement = Agreement.objects.create(
+            user=self.user, pdf_agreement=self.template,
+            pdf_agreement_name='Rental Agreement', your_name='John Doe',
+            father_name='Michael', grand_father_name='Robert', address='Bole Road',
+            city='Addis Ababa', nationality='Ethiopian', phone_number='+251911234567',
+            profile_photo=image_file('profile.png'),
+            photo_of_userID=image_file('userid.png'),
+            signature=image_file('signature.png'),
+        )
+
+    def test_owner_can_fetch_uploaded_files(self):
+        self.client.force_authenticate(user=self.user)
+        for field_name in ('profile_photo', 'photo_of_userID', 'signature'):
+            response = self.client.get(f'/api/agreement/{self.agreement.id}/file/{field_name}/')
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response['X-Content-Type-Options'], 'nosniff')
+            self.assertTrue(b''.join(response.streaming_content))
+
+    def test_admin_can_fetch_uploaded_files(self):
+        self.client.force_authenticate(user=self.staff)
+        response = self.client.get(f'/api/agreement/{self.agreement.id}/file/signature/')
+        self.assertEqual(response.status_code, 200)
+
+    def test_other_user_forbidden(self):
+        self.client.force_authenticate(user=self.other_user)
+        response = self.client.get(f'/api/agreement/{self.agreement.id}/file/photo_of_userID/')
+        self.assertEqual(response.status_code, 403)
+
+    def test_anonymous_unauthorized(self):
+        response = self.client.get(f'/api/agreement/{self.agreement.id}/file/profile_photo/')
+        self.assertEqual(response.status_code, 401)
+
+    def test_invalid_field_returns_404(self):
+        self.client.force_authenticate(user=self.staff)
+        response = self.client.get(f'/api/agreement/{self.agreement.id}/file/email_account/')
+        self.assertEqual(response.status_code, 404)
+
+    def test_serializer_returns_protected_urls(self):
+        self.client.force_authenticate(user=self.staff)
+        response = self.client.get(f'/api/agreement/{self.agreement.id}/')
+        self.assertEqual(response.status_code, 200)
+        for field_name in ('profile_photo', 'photo_of_userID', 'signature'):
+            self.assertIn(
+                f'/api/agreement/{self.agreement.id}/file/{field_name}/',
+                response.data[field_name],
+            )
+
+
+class AuditActorAPITest(AgreementTestBase):
+    def test_create_status_change_and_delete_record_real_actor(self):
+        # Create by signer
+        self.client.force_authenticate(user=self.user)
+        create_res = self.client.post(
+            AGREEMENT_URL, base_agreement_payload(self.template.id), format='multipart'
+        )
+        self.assertEqual(create_res.status_code, 201)
+        agreement_id = create_res.data['id']
+        created_log = AuditLog.objects.filter(
+            agreement_id=agreement_id, action='created'
+        ).first()
+        self.assertIsNotNone(created_log)
+        self.assertEqual(created_log.actor, self.user)
+        self.assertEqual(created_log.actor_name, self.user.username)
+
+        # Status change by staff reviewer
+        self.client.force_authenticate(user=self.staff)
+        patch_res = self.client.patch(
+            f'/api/agreement/{agreement_id}/', {'status': 'approved'}, format='json'
+        )
+        self.assertEqual(patch_res.status_code, 200)
+        status_log = AuditLog.objects.filter(
+            agreement_id=agreement_id, action='status_changed'
+        ).first()
+        self.assertIsNotNone(status_log)
+        self.assertEqual(status_log.actor, self.staff)
+        self.assertEqual(status_log.actor_name, self.staff.username)
+
+        # Delete by staff reviewer
+        delete_res = self.client.delete(f'/api/agreement/{agreement_id}/')
+        self.assertEqual(delete_res.status_code, 204)
+        delete_log = AuditLog.objects.filter(
+            agreement_id=agreement_id, action='deleted'
+        ).first()
+        self.assertIsNotNone(delete_log)
+        self.assertEqual(delete_log.actor, self.staff)
+        self.assertEqual(delete_log.actor_name, self.staff.username)
+
