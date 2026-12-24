@@ -11,6 +11,7 @@ from rest_framework.generics import ListAPIView, CreateAPIView, RetrieveUpdateDe
 from rest_framework import status
 from rest_framework.parsers import JSONParser, MultiPartParser, FormParser
 
+from config.pagination import StandardResultsSetPagination
 from .models import Agreement, Pdf_agreement, AuditLog
 from .pdf_service import generate_agreement_pdf
 from .signals import audit_actor, log_action
@@ -56,6 +57,7 @@ class MyAgreementsListView(ListAPIView):
 class AgreementListView(ListAPIView):
     permission_classes = [IsAdminUser]
     serializer_class = AgreementSerializer
+    pagination_class = StandardResultsSetPagination
 
     def get_queryset(self):
         queryset = (Agreement.objects
@@ -267,6 +269,7 @@ def pdf_file_view(request, pk):
 class AuditLogListView(ListAPIView):
     permission_classes = [IsAdminUser]
     serializer_class = AuditLogSerializer
+    pagination_class = StandardResultsSetPagination
 
     def get_queryset(self):
         return AuditLog.objects.select_related('actor').all()

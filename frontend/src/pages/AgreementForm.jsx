@@ -266,7 +266,7 @@ const AgreementForm = () => {
     }
 
     try {
-      const response = await api.post('api/agreement/', formDataToSend, {
+      await api.post('api/agreement/', formDataToSend, {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
       setSuccess(true);

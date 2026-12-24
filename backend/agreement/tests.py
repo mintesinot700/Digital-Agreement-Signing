@@ -192,19 +192,30 @@ class AgreementListAdminAPITest(AgreementTestBase):
 
         all_response = self.client.get(AGREEMENT_LIST_URL)
         self.assertEqual(all_response.status_code, 200)
-        self.assertEqual(len(all_response.data), 2)
+        self.assertEqual(all_response.data['count'], 2)
+        self.assertEqual(len(all_response.data['results']), 2)
 
         pending_response = self.client.get(AGREEMENT_LIST_URL, {'status': 'pending'})
-        self.assertEqual(len(pending_response.data), 1)
-        self.assertEqual(pending_response.data[0]['status'], 'pending')
+        self.assertEqual(len(pending_response.data['results']), 1)
+        self.assertEqual(pending_response.data['results'][0]['status'], 'pending')
 
     def test_admin_search_by_name(self):
         self._create(self.user, 'Alpha Person')
         self._create(self.other_user, 'Beta Person')
         self.client.force_authenticate(user=self.staff)
         response = self.client.get(AGREEMENT_LIST_URL, {'search': 'beta'})
-        self.assertEqual(len(response.data), 1)
-        self.assertEqual(response.data[0]['your_name'], 'Beta Person')
+        self.assertEqual(len(response.data['results']), 1)
+        self.assertEqual(response.data['results'][0]['your_name'], 'Beta Person')
+
+    def test_admin_pagination_respects_page_size(self):
+        self._create(self.user, 'First Person')
+        self._create(self.other_user, 'Second Person')
+        self.client.force_authenticate(user=self.staff)
+        response = self.client.get(AGREEMENT_LIST_URL, {'page_size': 1})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['count'], 2)
+        self.assertEqual(len(response.data['results']), 1)
+        self.assertIsNotNone(response.data['next'])
 
 
 class AgreementReviewAPITest(AgreementTestBase):
@@ -322,7 +333,7 @@ class AuditLogAPITest(AgreementTestBase):
         self.client.force_authenticate(user=self.staff)
         response = self.client.get(AUDIT_LOG_URL)
         self.assertEqual(response.status_code, 200)
-        self.assertTrue(any(entry['action'] == 'created' for entry in response.data))
+        self.assertTrue(any(entry['action'] == 'created' for entry in response.data['results']))
 
 
 class PdfTemplateAPITest(AgreementTestBase):

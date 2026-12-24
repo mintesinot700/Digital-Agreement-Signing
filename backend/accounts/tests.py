@@ -87,7 +87,7 @@ class RegistrationAPITest(TestCase):
         self.client.force_authenticate(user=staff)
         response = self.client.get(USER_LIST_URL)
         self.assertEqual(response.status_code, 200)
-        for user_data in response.data:
+        for user_data in response.data['results']:
             self.assertNotIn('password', user_data)
 
 
@@ -234,7 +234,8 @@ class UserManagementPermissionTest(TestCase):
         self.client.force_authenticate(user=self.staff)
         response = self.client.get(USER_LIST_URL)
         self.assertEqual(response.status_code, 200)
-        self.assertGreaterEqual(len(response.data), 2)
+        self.assertGreaterEqual(response.data['count'], 2)
+        self.assertGreaterEqual(len(response.data['results']), 2)
 
     def test_admin_can_delete_user(self):
         victim = create_user(username='victim')
