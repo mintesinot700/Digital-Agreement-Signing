@@ -5,6 +5,9 @@ Signals for the agreement app:
   notifications to the signer (uses the configured Django email backend).
 """
 import logging
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 from django.db.models.signals import post_save, post_delete
 from django.dispatch import receiver
 from django.core.mail import send_mail
@@ -13,6 +16,18 @@ from django.conf import settings
 from .models import Agreement, AuditLog
 
 logger = logging.getLogger(__name__)
+
+_current_audit_actor = ContextVar('agreement_audit_actor', default=None)
+
+
+@contextmanager
+def audit_actor(user):
+    """Bind the authenticated user performing an agreement mutation for audit signals."""
+    token = _current_audit_actor.set(user)
+    try:
+        yield
+    finally:
+        _current_audit_actor.reset(token)
 
 STATUS_MESSAGES = {
     'approved': 'Good news! Your agreement "{type}" has been APPROVED.',
@@ -49,14 +64,16 @@ def _send_status_email(agreement):
 
 
 def log_action(agreement, action, details='', actor=None):
+    resolved_actor = actor if actor is not None else _current_audit_actor.get()
+    is_auth = bool(getattr(resolved_actor, 'is_authenticated', False))
     try:
         AuditLog.objects.create(
             agreement_id=agreement.pk if agreement else None,
             agreement_name=f"{agreement.your_name}'s Agreement" if agreement else '',
             agreement_type=agreement.pdf_agreement_name or '' if agreement else '',
             action=action,
-            actor=actor if getattr(actor, 'is_authenticated', False) else None,
-            actor_name=getattr(actor, 'username', '') or 'anonymous',
+            actor=resolved_actor if is_auth else None,
+            actor_name=getattr(resolved_actor, 'username', '') if is_auth else 'anonymous',
             details=details,
         )
     except Exception as exc:

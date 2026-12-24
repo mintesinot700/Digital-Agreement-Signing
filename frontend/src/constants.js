@@ -26,5 +26,6 @@ export const API_ENDPOINTS = {
   MY_AGREEMENTS: "api/my-agreements/",
   USER_LIST: "api/UserListView/",
   PDF_AGREEMENTS: "api/pdf_agreement/",
-  AUDIT_LOG: "api/audit-log/"
+  AUDIT_LOG: "api/audit-log/",
+  VERIFY: "api/verify/"
 };

@@ -6,31 +6,39 @@ REST Framework** (backend) and **React (Create React App)** (frontend).
 
 ## Features
 
-- **User registration & JWT authentication** — access tokens in memory,
-  refresh token in an HttpOnly cookie, silent refresh on expiry, logout with
-  refresh-token blacklisting.
+- **User registration & JWT authentication** — access token with silent
+  refresh via an HttpOnly refresh cookie, automatic renewal in
+  `ProtectedRoute`, and logout with refresh-token blacklisting.
 - **Agreement templates** — admins upload agreement PDFs; users browse and
   read them in an embedded viewer before signing.
 - **Agreement submission** — users fill personal details, upload a profile
   photo and ID photo, and **draw their signature** on a signature pad
-  (works with mouse and touch).
-- **Admin dashboard** — review agreements, approve/reject with a click,
-  manage users, upload/edit/delete PDF templates.
-- **Summary PDF generation** — one-click download of a printable agreement
-  summary document including the captured signature.
+  (works with mouse and touch). Uploaded identity files are served through
+  an authenticated endpoint (`/api/agreement/<id>/file/<field>/`), not
+  public `/media/`.
+- **Admin dashboard** — modular tabbed UI to review agreements,
+  approve/reject with a click, manage users, upload/edit/delete PDF
+  templates, and browse paginated lists.
+- **Summary PDF & Certificate of Completion** — one-click download of a
+  2-page PDF containing the agreement summary, captured signature, SHA-256
+  integrity hash, verification code, audit trail, and an embedded QR code.
+- **Public document verification** — anyone with a verification code or QR
+  link can check status, SHA-256 hash, and event timeline at
+  `/verify/<code>` without exposing private identity documents.
 - **Email notifications** — submission confirmations and status-change
   notifications (approve/reject) sent to the signer's email.
 - **Audit trail** — every create/update/status-change/delete/PDF-download is
-  recorded with actor, timestamp and details, visible in the dashboard and
-  the Django admin.
-- **Production-ready** — environment-driven settings, WhiteNoise static
-  serving, Gunicorn, Docker & docker-compose deployment, plus a one-click
-  Render Blueprint (`render.yaml`).
-- **Test suite** — 45 API tests covering auth, submission, review, PDF
-  generation, audit trail and email notifications.
+  recorded with the authenticated actor, timestamp, and details, visible in
+  the dashboard and the Django admin.
+- **Production-ready** — environment-driven settings, optional S3/Cloudflare
+  R2 media storage (`USE_S3=True`), WhiteNoise static serving, Gunicorn,
+  Docker & docker-compose deployment, plus a Render Blueprint (`render.yaml`).
+- **Test suite** — 73 API tests covering auth, protected file access,
+  submission, review, pagination, PDF/certificate generation, public
+  verification, audit trail actors, and email notifications.
 - **Signer visibility** — users see every agreement they submitted with its
-  live status and can download the summary PDF from the "My Submissions"
-  panel.
+  live status, can download the summary PDF, and can open its public
+  verification page from the "My Submissions" panel.
 
 ## Project structure
 
@@ -66,14 +74,16 @@ Uploaded media lives in `backend/media/` (gitignored).
 | `/api/verify-admin/` | GET | JWT | Check admin status |
 | `/api/agreement/` | POST | JWT | Submit an agreement (multipart) |
 | `/api/my-agreements/` | GET | JWT | List the current user's agreements |
-| `/api/agreement_list/` | GET | admin | List all agreements (`?status=`, `?search=`) |
+| `/api/agreement_list/` | GET | admin | List all agreements (paginated, `?status=`, `?search=`, `?page_size=`) |
 | `/api/agreement/<id>/` | GET/PATCH/DELETE | admin | Retrieve / approve / reject / delete |
-| `/api/agreement/<id>/pdf/` | GET | owner/admin | Download generated summary PDF |
+| `/api/agreement/<id>/file/<field>/` | GET | owner/admin | Serve uploaded `profile_photo`, `photo_of_userID`, or `signature` |
+| `/api/agreement/<id>/pdf/` | GET | owner/admin | Download 2-page summary PDF + Certificate of Completion |
+| `/api/verify/<code>/` | GET | public | Verify agreement authenticity, SHA-256 hash, and event timeline |
 | `/api/pdf_agreement/` | GET | public | List agreement templates |
 | `/api/pdf_agreement/create/` | POST | admin | Upload a template PDF |
 | `/api/pdf_agreement/<id>/` | PATCH/DELETE | admin | Edit / delete a template |
 | `/api/pdf/<id>/` | GET | public | Serve a template PDF (iframe-friendly) |
-| `/api/audit-log/` | GET | admin | Audit trail entries |
+| `/api/audit-log/` | GET | admin | Audit trail entries (paginated) |
 | `/django-admin/` | — | staff | Django admin |
 
 ## Local development (without Docker)
@@ -110,15 +120,17 @@ cd backend
 python manage.py test
 ```
 
-60 tests, no external services required (SQLite + in-memory email backend):
+73 tests, no external services required (SQLite + in-memory email backend):
 
 - **accounts** — registration (incl. duplicate-username rejection),
   case-insensitive login, refresh-cookie rotation, logout blacklisting,
-  admin verification, user management permissions, password-hash exposure.
+  admin verification, user management permissions, password-hash exposure,
+  and bootstrap admin safety guards.
 - **agreement** — submission with image validation, ownership-scoped
-  "my agreements", admin review with status filter/search, audit-trail
-  entries for every action, email notifications, summary-PDF download
-  permissions.
+  "my agreements", protected agreement file access, admin review with
+  status filter/search/pagination, audit-trail actor tracking, email
+  notifications, SHA-256 verification hash + public `/api/verify/<code>/`,
+  and 2-page summary + Certificate of Completion PDF generation.
 
 ## Production deployment
 
@@ -174,6 +186,9 @@ and the built React app, behind Gunicorn + WhiteNoise.
 | `EMAIL_HOST` / `EMAIL_PORT` / `EMAIL_HOST_USER` / `EMAIL_HOST_PASSWORD` / `EMAIL_USE_TLS` | — | SMTP settings |
 | `DEFAULT_FROM_EMAIL` | no-reply@example.com | Sender for notifications |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` / `ADMIN_EMAIL` | `admin` / `Admin@12345` / admin@example.com | Bootstrap superuser created on boot **only when the database has no superuser** — change the password in production. Setting `ADMIN_PASSWORD` also **rotates** the bootstrap admin's password on the next boot |
+| `ALLOW_DEFAULT_ADMIN` | `0` | Set to `1` only for local/demo boots when `DEBUG=False` and `ADMIN_PASSWORD` is unset |
+| `REACT_APP_DEMO_MODE` | `false` | Set to `true` at frontend build time to show the demo admin autofill banner on `/login` |
+| `USE_S3` | `False` | Set to `True` (with `django-storages[s3]` + `AWS_*` vars) to store uploads on S3 or Cloudflare R2 |
 | `SEED_SAMPLE_TEMPLATES` | `1` | Set to `0` to stop the boot command from creating `Pdf_agreement` rows for the PDFs bundled in `agreement/files/` (fresh installs otherwise have no template to submit against) |
 
 ## Notes

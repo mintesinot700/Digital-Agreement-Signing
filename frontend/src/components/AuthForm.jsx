@@ -2,9 +2,11 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { FaUser, FaEnvelope, FaPhone, FaLock, FaEye, FaEyeSlash, FaPenNib, FaShieldAlt, FaBolt, FaFileSignature, FaCheck } from 'react-icons/fa';
 import api from '../api';
-import { ACCESS_TOKEN, REFRESH_TOKEN, IS_ADMIN } from '../constants';
+import { ACCESS_TOKEN, IS_ADMIN } from '../constants';
 import '../styles/AuthForm.css';
 import LoadingIndicator from './LoadingIndicator';
+
+const DEMO_MODE = process.env.REACT_APP_DEMO_MODE === 'true';
 
 const FEATURES = [
   { icon: FaPenNib, title: 'Draw your signature', text: 'Sign on any device with mouse or touch.' },
@@ -58,7 +60,6 @@ function AuthForm({ route, method, onLogin }) {
       }
       const res = await api.post(route, payload);
       localStorage.setItem(ACCESS_TOKEN, res.data.access);
-      localStorage.setItem(REFRESH_TOKEN, res.data.refresh);
 
       if (method === 'login') {
         try {
@@ -170,7 +171,7 @@ function AuthForm({ route, method, onLogin }) {
                 </div>
               )}
 
-              {method === 'login' && (
+              {method === 'login' && DEMO_MODE && (
                 <div className="demo-credentials">
                   <span>
                     Demo admin — username <code>admin</code>, password <code>Admin@12345</code>.

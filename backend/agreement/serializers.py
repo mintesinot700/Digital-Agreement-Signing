@@ -50,7 +50,15 @@ class AgreementSerializer(serializers.ModelSerializer):
     class Meta:
         model = Agreement
         fields = '__all__'
-        read_only_fields = ['submited_date', 'user', 'pdf_agreement_name']
+        read_only_fields = [
+            'submited_date',
+            'user',
+            'pdf_agreement_name',
+            'verification_code',
+            'document_hash',
+            'submitted_ip',
+            'submitted_user_agent',
+        ]
         # The model gives these ImageFields a default, which makes DRF treat
         # them as optional; a signing platform must always receive them.
         extra_kwargs = {
@@ -167,6 +175,16 @@ class AgreementSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         return super().update(instance, validated_data)
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get('request')
+        for field_name in ('profile_photo', 'photo_of_userID', 'signature'):
+            stored = getattr(instance, field_name, None)
+            if instance.pk and stored and getattr(stored, 'name', '') not in ('', 'unknown'):
+                url = f'/api/agreement/{instance.pk}/file/{field_name}/'
+                data[field_name] = request.build_absolute_uri(url) if request else url
+        return data
 
 
 class AuditLogSerializer(serializers.ModelSerializer):

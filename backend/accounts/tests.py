@@ -87,7 +87,7 @@ class RegistrationAPITest(TestCase):
         self.client.force_authenticate(user=staff)
         response = self.client.get(USER_LIST_URL)
         self.assertEqual(response.status_code, 200)
-        for user_data in response.data:
+        for user_data in response.data['results']:
             self.assertNotIn('password', user_data)
 
 
@@ -234,7 +234,8 @@ class UserManagementPermissionTest(TestCase):
         self.client.force_authenticate(user=self.staff)
         response = self.client.get(USER_LIST_URL)
         self.assertEqual(response.status_code, 200)
-        self.assertGreaterEqual(len(response.data), 2)
+        self.assertGreaterEqual(response.data['count'], 2)
+        self.assertGreaterEqual(len(response.data['results']), 2)
 
     def test_admin_can_delete_user(self):
         victim = create_user(username='victim')
@@ -258,8 +259,17 @@ class SeedDefaultAdminCommandTest(TestCase):
         call_command('seed_default_admin', stdout=out, **kwargs)
         return out.getvalue()
 
-    def test_creates_superuser_on_empty_db(self):
-        output = self._run()
+    def test_refuses_default_password_when_debug_false(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('ADMIN_PASSWORD', None)
+            os.environ.pop('ALLOW_DEFAULT_ADMIN', None)
+            output = self._run()
+        self.assertFalse(UserAccounts.objects.filter(username='admin').exists())
+        self.assertIn('Refusing to create bootstrap admin', output)
+
+    def test_creates_superuser_on_empty_db_when_allowed(self):
+        with mock.patch.dict(os.environ, {'ALLOW_DEFAULT_ADMIN': '1'}):
+            output = self._run()
         admin = UserAccounts.objects.get(username='admin')
         self.assertTrue(admin.is_staff)
         self.assertTrue(admin.is_superuser)
@@ -267,19 +277,22 @@ class SeedDefaultAdminCommandTest(TestCase):
         self.assertIn('Bootstrap admin "admin" created', output)
 
     def test_is_idempotent(self):
-        self._run()
-        self._run()
+        with mock.patch.dict(os.environ, {'ALLOW_DEFAULT_ADMIN': '1'}):
+            self._run()
+            self._run()
         self.assertEqual(UserAccounts.objects.filter(username='admin').count(), 1)
 
     def test_skips_when_superuser_exists(self):
         create_user(username='realadmin', is_staff=True, is_superuser=True)
-        output = self._run()
+        with mock.patch.dict(os.environ, {'ALLOW_DEFAULT_ADMIN': '1'}):
+            output = self._run()
         self.assertFalse(UserAccounts.objects.filter(username='admin').exists())
         self.assertIn('already exists', output)
 
     def test_skips_when_username_taken_without_promoting(self):
         create_user(username='admin')
-        self._run()
+        with mock.patch.dict(os.environ, {'ALLOW_DEFAULT_ADMIN': '1'}):
+            self._run()
         admin = UserAccounts.objects.get(username='admin')
         self.assertFalse(admin.is_superuser)
         self.assertEqual(UserAccounts.objects.filter(username='admin').count(), 1)
@@ -293,7 +306,8 @@ class SeedDefaultAdminCommandTest(TestCase):
         self.assertFalse(UserAccounts.objects.filter(username='admin').exists())
 
     def test_env_password_rotates_existing_bootstrap_admin(self):
-        self._run()
+        with mock.patch.dict(os.environ, {'ALLOW_DEFAULT_ADMIN': '1'}):
+            self._run()
         admin = UserAccounts.objects.get(username='admin')
         self.assertFalse(admin.check_password('NewPass!777'))
         with mock.patch.dict(os.environ, {'ADMIN_PASSWORD': 'NewPass!777'}):
@@ -303,11 +317,13 @@ class SeedDefaultAdminCommandTest(TestCase):
         self.assertIn('Rotated password', output)
 
     def test_default_boot_never_rotates_existing_password(self):
-        self._run()
+        with mock.patch.dict(os.environ, {'ALLOW_DEFAULT_ADMIN': '1'}):
+            self._run()
         admin = UserAccounts.objects.get(username='admin')
         admin.set_password('UsersOwnChoice!999')
         admin.save(update_fields=['password'])
-        output = self._run()  # no ADMIN_PASSWORD in the environment
+        with mock.patch.dict(os.environ, {'ALLOW_DEFAULT_ADMIN': '1'}):
+            output = self._run()  # no ADMIN_PASSWORD in the environment
         admin.refresh_from_db()
         self.assertTrue(admin.check_password('UsersOwnChoice!999'))
         self.assertNotIn('Rotated password', output)

@@ -93,6 +93,18 @@ class Command(BaseCommand):
             )
             return
 
+        env_password = os.environ.get('ADMIN_PASSWORD', '').strip()
+        allow_default = os.environ.get('ALLOW_DEFAULT_ADMIN', '').strip().lower() not in _FALSEY
+        if password == DEFAULT_PASSWORD and not env_password and not allow_default:
+            from django.conf import settings
+            if not settings.DEBUG:
+                self.stdout.write(
+                    'WARNING: Refusing to create bootstrap admin with the default password '
+                    'while DEBUG=False. Set ADMIN_PASSWORD (or ALLOW_DEFAULT_ADMIN=1 for local demos).',
+                    self.style.WARNING,
+                )
+                return
+
         if password == DEFAULT_PASSWORD:
             self.stdout.write(
                 'WARNING: using the built-in default admin password. '

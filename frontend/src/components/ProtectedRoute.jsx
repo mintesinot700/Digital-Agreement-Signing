@@ -1,7 +1,7 @@
 import { Navigate, useLocation } from 'react-router-dom';
 import { jwtDecode } from 'jwt-decode';
 import api from '../api';
-import { ACCESS_TOKEN, IS_ADMIN } from '../constants';
+import { ACCESS_TOKEN, IS_ADMIN, API_ENDPOINTS } from '../constants';
 import { useState, useEffect } from 'react';
 
 function ProtectedRoute({ children, adminOnly = false }) {
@@ -9,44 +9,52 @@ function ProtectedRoute({ children, adminOnly = false }) {
   const location = useLocation();
 
   useEffect(() => {
-    const verifyAuth = async () => {
-      const token = localStorage.getItem(ACCESS_TOKEN);
-      
-      // No token, unauthorized.
-      if (!token) {
-        setAuthStatus('unauthorized');
-        return;
+    let active = true;
+
+    const refreshAccessToken = async () => {
+      const res = await api.post(API_ENDPOINTS.REFRESH, {});
+      if (res.status === 200 && res.data?.access) {
+        localStorage.setItem(ACCESS_TOKEN, res.data.access);
+        return res.data.access;
       }
+      throw new Error('Refresh failed');
+    };
+
+    const verifyAuth = async () => {
+      let token = localStorage.getItem(ACCESS_TOKEN);
 
       try {
-        // Check if token is expired
-        const decoded = jwtDecode(token);
-        if (decoded.exp < Date.now() / 1000) {
-          throw new Error('Token expired');
+        if (!token) {
+          token = await refreshAccessToken();
+        } else {
+          const decoded = jwtDecode(token);
+          if (decoded.exp < Date.now() / 1000) {
+            token = await refreshAccessToken();
+          }
         }
 
         // Verify admin status if required
         if (adminOnly) {
-          const verifyRes = await api.get('/api/verify-admin/');
+          const verifyRes = await api.get(API_ENDPOINTS.VERIFY_ADMIN);
           if (!verifyRes.data.is_admin) {
             throw new Error('Admin access required');
           }
           localStorage.setItem(IS_ADMIN, 'true');
         }
 
-        setAuthStatus('authorized');
+        if (active) setAuthStatus('authorized');
       } catch (error) {
         console.error('Auth verification failed:', error);
-        
-        // Let the axios interceptor handle the refresh logic.
-        // We only clear localStorage if the interceptor fails.
         localStorage.removeItem(ACCESS_TOKEN);
         localStorage.removeItem(IS_ADMIN);
-        setAuthStatus('unauthorized');
+        if (active) setAuthStatus('unauthorized');
       }
     };
 
     verifyAuth();
+    return () => {
+      active = false;
+    };
   }, [location, adminOnly]);
 
   if (authStatus === 'checking') {

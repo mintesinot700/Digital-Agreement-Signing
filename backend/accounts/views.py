@@ -4,6 +4,7 @@ from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework import status
 from django.conf import settings
+from config.pagination import StandardResultsSetPagination
 from .serializers import UserAccountsSerializers
 from .models import UserAccounts
 from rest_framework.generics import ListAPIView, CreateAPIView
@@ -36,6 +37,7 @@ class User_Register(CreateAPIView):
 class UserListView(ListAPIView):
     permission_classes = [IsAdminUser]
     serializer_class = UserAccountsSerializers
+    pagination_class = StandardResultsSetPagination
 
     def get_queryset(self):
         return UserAccounts.objects.all().order_by('id')

@@ -192,19 +192,30 @@ class AgreementListAdminAPITest(AgreementTestBase):
 
         all_response = self.client.get(AGREEMENT_LIST_URL)
         self.assertEqual(all_response.status_code, 200)
-        self.assertEqual(len(all_response.data), 2)
+        self.assertEqual(all_response.data['count'], 2)
+        self.assertEqual(len(all_response.data['results']), 2)
 
         pending_response = self.client.get(AGREEMENT_LIST_URL, {'status': 'pending'})
-        self.assertEqual(len(pending_response.data), 1)
-        self.assertEqual(pending_response.data[0]['status'], 'pending')
+        self.assertEqual(len(pending_response.data['results']), 1)
+        self.assertEqual(pending_response.data['results'][0]['status'], 'pending')
 
     def test_admin_search_by_name(self):
         self._create(self.user, 'Alpha Person')
         self._create(self.other_user, 'Beta Person')
         self.client.force_authenticate(user=self.staff)
         response = self.client.get(AGREEMENT_LIST_URL, {'search': 'beta'})
-        self.assertEqual(len(response.data), 1)
-        self.assertEqual(response.data[0]['your_name'], 'Beta Person')
+        self.assertEqual(len(response.data['results']), 1)
+        self.assertEqual(response.data['results'][0]['your_name'], 'Beta Person')
+
+    def test_admin_pagination_respects_page_size(self):
+        self._create(self.user, 'First Person')
+        self._create(self.other_user, 'Second Person')
+        self.client.force_authenticate(user=self.staff)
+        response = self.client.get(AGREEMENT_LIST_URL, {'page_size': 1})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['count'], 2)
+        self.assertEqual(len(response.data['results']), 1)
+        self.assertIsNotNone(response.data['next'])
 
 
 class AgreementReviewAPITest(AgreementTestBase):
@@ -322,7 +333,7 @@ class AuditLogAPITest(AgreementTestBase):
         self.client.force_authenticate(user=self.staff)
         response = self.client.get(AUDIT_LOG_URL)
         self.assertEqual(response.status_code, 200)
-        self.assertTrue(any(entry['action'] == 'created' for entry in response.data))
+        self.assertTrue(any(entry['action'] == 'created' for entry in response.data['results']))
 
 
 class PdfTemplateAPITest(AgreementTestBase):
@@ -379,3 +390,164 @@ class PdfFileServeAPITest(AgreementTestBase):
     def test_unknown_template_404(self):
         response = self.client.get('/api/pdf/99999/')
         self.assertEqual(response.status_code, 404)
+
+
+class AgreementFileAPITest(AgreementTestBase):
+    def setUp(self):
+        super().setUp()
+        self.agreement = Agreement.objects.create(
+            user=self.user, pdf_agreement=self.template,
+            pdf_agreement_name='Rental Agreement', your_name='John Doe',
+            father_name='Michael', grand_father_name='Robert', address='Bole Road',
+            city='Addis Ababa', nationality='Ethiopian', phone_number='+251911234567',
+            profile_photo=image_file('profile.png'),
+            photo_of_userID=image_file('userid.png'),
+            signature=image_file('signature.png'),
+        )
+
+    def test_owner_can_fetch_uploaded_files(self):
+        self.client.force_authenticate(user=self.user)
+        for field_name in ('profile_photo', 'photo_of_userID', 'signature'):
+            response = self.client.get(f'/api/agreement/{self.agreement.id}/file/{field_name}/')
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response['X-Content-Type-Options'], 'nosniff')
+            self.assertTrue(b''.join(response.streaming_content))
+
+    def test_admin_can_fetch_uploaded_files(self):
+        self.client.force_authenticate(user=self.staff)
+        response = self.client.get(f'/api/agreement/{self.agreement.id}/file/signature/')
+        self.assertEqual(response.status_code, 200)
+
+    def test_other_user_forbidden(self):
+        self.client.force_authenticate(user=self.other_user)
+        response = self.client.get(f'/api/agreement/{self.agreement.id}/file/photo_of_userID/')
+        self.assertEqual(response.status_code, 403)
+
+    def test_anonymous_unauthorized(self):
+        response = self.client.get(f'/api/agreement/{self.agreement.id}/file/profile_photo/')
+        self.assertEqual(response.status_code, 401)
+
+    def test_invalid_field_returns_404(self):
+        self.client.force_authenticate(user=self.staff)
+        response = self.client.get(f'/api/agreement/{self.agreement.id}/file/email_account/')
+        self.assertEqual(response.status_code, 404)
+
+    def test_serializer_returns_protected_urls(self):
+        self.client.force_authenticate(user=self.staff)
+        response = self.client.get(f'/api/agreement/{self.agreement.id}/')
+        self.assertEqual(response.status_code, 200)
+        for field_name in ('profile_photo', 'photo_of_userID', 'signature'):
+            self.assertIn(
+                f'/api/agreement/{self.agreement.id}/file/{field_name}/',
+                response.data[field_name],
+            )
+
+
+class AuditActorAPITest(AgreementTestBase):
+    def test_create_status_change_and_delete_record_real_actor(self):
+        # Create by signer
+        self.client.force_authenticate(user=self.user)
+        create_res = self.client.post(
+            AGREEMENT_URL, base_agreement_payload(self.template.id), format='multipart'
+        )
+        self.assertEqual(create_res.status_code, 201)
+        agreement_id = create_res.data['id']
+        created_log = AuditLog.objects.filter(
+            agreement_id=agreement_id, action='created'
+        ).first()
+        self.assertIsNotNone(created_log)
+        self.assertEqual(created_log.actor, self.user)
+        self.assertEqual(created_log.actor_name, self.user.username)
+
+        # Status change by staff reviewer
+        self.client.force_authenticate(user=self.staff)
+        patch_res = self.client.patch(
+            f'/api/agreement/{agreement_id}/', {'status': 'approved'}, format='json'
+        )
+        self.assertEqual(patch_res.status_code, 200)
+        status_log = AuditLog.objects.filter(
+            agreement_id=agreement_id, action='status_changed'
+        ).first()
+        self.assertIsNotNone(status_log)
+        self.assertEqual(status_log.actor, self.staff)
+        self.assertEqual(status_log.actor_name, self.staff.username)
+
+        # Delete by staff reviewer
+        delete_res = self.client.delete(f'/api/agreement/{agreement_id}/')
+        self.assertEqual(delete_res.status_code, 204)
+        delete_log = AuditLog.objects.filter(
+            agreement_id=agreement_id, action='deleted'
+        ).first()
+        self.assertIsNotNone(delete_log)
+        self.assertEqual(delete_log.actor, self.staff)
+        self.assertEqual(delete_log.actor_name, self.staff.username)
+
+
+class AgreementVerificationAPITest(AgreementTestBase):
+    def test_submission_generates_hash_code_and_captures_metadata(self):
+        self.client.force_authenticate(user=self.user)
+        payload = base_agreement_payload(
+            self.template.id,
+            document_hash='0' * 64,
+            submitted_ip='1.2.3.4',
+        )
+        res = self.client.post(
+            AGREEMENT_URL,
+            payload,
+            format='multipart',
+            HTTP_X_FORWARDED_FOR='203.0.113.10, 10.0.0.1',
+            HTTP_USER_AGENT='SignFlowTestAgent/1.0',
+        )
+        self.assertEqual(res.status_code, 201)
+        agreement = Agreement.objects.get(pk=res.data['id'])
+        self.assertIsNotNone(agreement.verification_code)
+        self.assertEqual(len(agreement.document_hash), 64)
+        self.assertNotEqual(agreement.document_hash, '0' * 64)
+        self.assertEqual(agreement.document_hash, agreement.compute_document_hash())
+        self.assertEqual(agreement.submitted_ip, '203.0.113.10')
+        self.assertEqual(agreement.submitted_user_agent, 'SignFlowTestAgent/1.0')
+
+    def test_public_verify_endpoint_returns_safe_fields_only(self):
+        self.client.force_authenticate(user=self.user)
+        create_res = self.client.post(
+            AGREEMENT_URL, base_agreement_payload(self.template.id), format='multipart'
+        )
+        self.assertEqual(create_res.status_code, 201)
+        agreement = Agreement.objects.get(pk=create_res.data['id'])
+
+        # Public (unauthenticated) call
+        self.client.force_authenticate(user=None)
+        verify_res = self.client.get(f'/api/verify/{agreement.verification_code}/')
+        self.assertEqual(verify_res.status_code, 200)
+        self.assertTrue(verify_res.data['valid'])
+        self.assertEqual(verify_res.data['verification_code'], str(agreement.verification_code))
+        self.assertEqual(verify_res.data['document_hash'], agreement.document_hash)
+        self.assertEqual(verify_res.data['signer_name'], agreement.your_name)
+        self.assertTrue(len(verify_res.data['events']) >= 1)
+
+        # Ensure private PII fields are never exposed
+        for forbidden_key in (
+            'email_account', 'phone_number', 'address',
+            'profile_photo', 'photo_of_userID', 'signature', 'submitted_ip',
+        ):
+            self.assertNotIn(forbidden_key, verify_res.data)
+
+    def test_public_verify_unknown_code_returns_404(self):
+        import uuid
+        response = self.client.get(f'/api/verify/{uuid.uuid4()}/')
+        self.assertEqual(response.status_code, 404)
+
+    def test_summary_pdf_includes_certificate_page(self):
+        self.client.force_authenticate(user=self.user)
+        create_res = self.client.post(
+            AGREEMENT_URL, base_agreement_payload(self.template.id), format='multipart'
+        )
+        agreement = Agreement.objects.get(pk=create_res.data['id'])
+        pdf_res = self.client.get(f'/api/agreement/{agreement.id}/pdf/')
+        self.assertEqual(pdf_res.status_code, 200)
+        pdf_bytes = b''.join(pdf_res.streaming_content)
+        self.assertTrue(pdf_bytes.startswith(b'%PDF'))
+        # ReportLab writes one /Type /Page object per page (2 pages: Summary + Certificate).
+        self.assertGreaterEqual(pdf_bytes.count(b'/Type /Page\n'), 2)
+
+

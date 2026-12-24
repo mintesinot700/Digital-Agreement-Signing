@@ -1,4 +1,5 @@
 from io import BytesIO
+import mimetypes
 from pathlib import Path
 
 from django.http import FileResponse
@@ -10,10 +11,18 @@ from rest_framework.generics import ListAPIView, CreateAPIView, RetrieveUpdateDe
 from rest_framework import status
 from rest_framework.parsers import JSONParser, MultiPartParser, FormParser
 
+from config.pagination import StandardResultsSetPagination
 from .models import Agreement, Pdf_agreement, AuditLog
 from .pdf_service import generate_agreement_pdf
-from .signals import log_action
+from .signals import audit_actor, log_action
 from .serializers import AgreementSerializer, Pdf_agreementSerializer, AuditLogSerializer
+
+
+def _get_client_ip(request):
+    forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
+    if forwarded_for:
+        return forwarded_for.split(',')[0].strip()
+    return request.META.get('REMOTE_ADDR') or None
 
 
 # Create an Agreement by the Authenticated user
@@ -23,7 +32,13 @@ class AgreementCreateView(CreateAPIView):
     serializer_class = AgreementSerializer
 
     def perform_create(self, serializer):
-        serializer.save(user=self.request.user)
+        user_agent = (self.request.META.get('HTTP_USER_AGENT') or '')[:500]
+        with audit_actor(self.request.user):
+            serializer.save(
+                user=self.request.user,
+                submitted_ip=_get_client_ip(self.request),
+                submitted_user_agent=user_agent,
+            )
 
 
 # List of the logged-in user's own agreements
@@ -42,6 +57,7 @@ class MyAgreementsListView(ListAPIView):
 class AgreementListView(ListAPIView):
     permission_classes = [IsAdminUser]
     serializer_class = AgreementSerializer
+    pagination_class = StandardResultsSetPagination
 
     def get_queryset(self):
         queryset = (Agreement.objects
@@ -75,7 +91,7 @@ class AgreementDetailView(APIView):
                 {'detail': 'Agreement not found'},
                 status=status.HTTP_404_NOT_FOUND
             )
-        serializer = AgreementSerializer(agreement)
+        serializer = AgreementSerializer(agreement, context={'request': request})
         return Response(serializer.data)
 
     def patch(self, request, pk):
@@ -85,9 +101,12 @@ class AgreementDetailView(APIView):
                 {'detail': 'Agreement not found'},
                 status=status.HTTP_404_NOT_FOUND
             )
-        serializer = AgreementSerializer(agreement, data=request.data, partial=True)
+        serializer = AgreementSerializer(
+            agreement, data=request.data, partial=True, context={'request': request}
+        )
         if serializer.is_valid():
-            serializer.save()
+            with audit_actor(request.user):
+                serializer.save()
             return Response(serializer.data, status=status.HTTP_200_OK)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -95,8 +114,43 @@ class AgreementDetailView(APIView):
         agreement = self.get_object(pk)
         if agreement is None:
             return Response({'detail': 'agreement not found'}, status=status.HTTP_404_NOT_FOUND)
-        agreement.delete()
+        with audit_actor(request.user):
+            agreement.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# Serve sensitive uploaded agreement files (profile photo, ID photo, signature)
+# strictly to the agreement owner or an admin.
+class AgreementFileView(APIView):
+    permission_classes = [IsAuthenticated]
+    ALLOWED_FIELDS = {'profile_photo', 'photo_of_userID', 'signature'}
+
+    def get(self, request, pk, field_name):
+        if field_name not in self.ALLOWED_FIELDS:
+            return Response({'detail': 'File not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        agreement = Agreement.objects.filter(pk=pk).first()
+        if not agreement:
+            return Response({'detail': 'Agreement not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        if not (request.user.is_staff or request.user.is_superuser
+                or agreement.user_id == request.user.id):
+            return Response({'detail': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+
+        stored = getattr(agreement, field_name, None)
+        if not stored or stored.name in ('', 'unknown') or not stored.storage.exists(stored.name):
+            return Response({'detail': 'File not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        content_type, _ = mimetypes.guess_type(stored.name)
+        response = FileResponse(
+            stored.open('rb'),
+            content_type=content_type or 'application/octet-stream',
+        )
+        filename = Path(stored.name).name
+        response['Content-Disposition'] = f'inline; filename="{filename}"'
+        response['X-Content-Type-Options'] = 'nosniff'
+        response['Cache-Control'] = 'private, max-age=300'
+        return response
 
 
 # Download a generated summary PDF of an agreement (admin, or the owner)
@@ -112,7 +166,8 @@ class AgreementPDFDownloadView(APIView):
                 or agreement.user_id == request.user.id):
             return Response({'detail': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
 
-        pdf_bytes = generate_agreement_pdf(agreement)
+        verification_url = request.build_absolute_uri(f'/verify/{agreement.verification_code}')
+        pdf_bytes = generate_agreement_pdf(agreement, verification_url=verification_url)
         log_action(
             agreement,
             'pdf_generated',
@@ -123,6 +178,41 @@ class AgreementPDFDownloadView(APIView):
         response = FileResponse(BytesIO(pdf_bytes), content_type='application/pdf')
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
         return response
+
+
+# Public read-only verification endpoint — confirms agreement authenticity without
+# exposing sensitive PII (email, phone, address, ID photo, profile photo, signature).
+class AgreementVerifyView(APIView):
+    permission_classes = [AllowAny]
+
+    def get(self, request, verification_code):
+        agreement = Agreement.objects.filter(verification_code=verification_code).first()
+        if not agreement:
+            return Response(
+                {'valid': False, 'detail': 'No agreement found for this verification code.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        events = [
+            {
+                'action': entry.action,
+                'action_display': entry.get_action_display(),
+                'timestamp': entry.timestamp,
+            }
+            for entry in AuditLog.objects.filter(agreement_id=agreement.pk).order_by('timestamp')
+        ]
+
+        return Response({
+            'valid': True,
+            'verification_code': str(agreement.verification_code),
+            'document_hash': agreement.document_hash,
+            'agreement_type': agreement.pdf_agreement_name or '—',
+            'signer_name': agreement.your_name,
+            'status': agreement.status,
+            'status_display': agreement.get_status_display(),
+            'submitted_at': agreement.submited_date,
+            'events': events,
+        }, status=status.HTTP_200_OK)
 
 
 class Pdf_agreementCreateView(CreateAPIView):
@@ -179,6 +269,7 @@ def pdf_file_view(request, pk):
 class AuditLogListView(ListAPIView):
     permission_classes = [IsAdminUser]
     serializer_class = AuditLogSerializer
+    pagination_class = StandardResultsSetPagination
 
     def get_queryset(self):
         return AuditLog.objects.select_related('actor').all()

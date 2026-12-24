@@ -7,6 +7,7 @@ import Login from "./pages/Login";
 import Register from "./pages/Register";
 import NotFound from "./pages/NotFound";
 import AdminDashboard from "./pages/AdminDashboard";
+import VerifyAgreement from "./pages/VerifyAgreement";
 import ProtectedRoute from "./components/ProtectedRoute";
 import api from './api';
 
@@ -49,6 +50,7 @@ function App() {
         <Route path="/login" element={<Login />} />
         <Route path="/logout" element={<Logout />} />
         <Route path="/register" element={<RegisterAndLogout />} />
+        <Route path="/verify/:code" element={<VerifyAgreement />} />
 
         {/* Protected Routes */}
         <Route

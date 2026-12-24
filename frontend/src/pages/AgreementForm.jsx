@@ -56,8 +56,7 @@ const AgreementForm = () => {
   const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,}$/;
 
   const handleLogout = () => {
-    localStorage.removeItem(ACCESS_TOKEN);
-    navigate('/login');
+    navigate('/logout');
   };
 
   const fetchMyAgreements = async () => {
@@ -267,7 +266,7 @@ const AgreementForm = () => {
     }
 
     try {
-      const response = await api.post('api/agreement/', formDataToSend, {
+      await api.post('api/agreement/', formDataToSend, {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
       setSuccess(true);
@@ -696,6 +695,7 @@ const AgreementForm = () => {
                     <th>Submitted</th>
                     <th>Status</th>
                     <th>Summary PDF</th>
+                    <th>Verify</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -719,6 +719,18 @@ const AgreementForm = () => {
                         >
                           <FaDownload /> {downloadingPdf === agreement.id ? 'Preparing…' : 'PDF'}
                         </button>
+                      </td>
+                      <td data-label="Verify">
+                        {agreement.verification_code ? (
+                          <Link
+                            to={`/verify/${agreement.verification_code}`}
+                            className="download-pdf-btn"
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Verify
+                          </Link>
+                        ) : '—'}
                       </td>
                     </tr>
                   ))}
