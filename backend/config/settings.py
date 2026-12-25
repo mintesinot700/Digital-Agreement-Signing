@@ -176,24 +176,37 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Production: set DATABASE_URL=postgres://user:password@host:5432/dbname
 # or the individual POSTGRES_* environment variables.
 def _databases_from_env():
-    from urllib.parse import urlparse
+    from urllib.parse import parse_qs, unquote, urlparse
 
     database_url = env('DATABASE_URL')
     if database_url:
         parsed = urlparse(database_url)
         scheme = (parsed.scheme or '').lower()
         if scheme.startswith('postgres'):
-            return {
-                'default': {
-                    'ENGINE': 'django.db.backends.postgresql',
-                    'NAME': parsed.path.lstrip('/'),
-                    'USER': parsed.username or '',
-                    'PASSWORD': parsed.password or '',
-                    'HOST': parsed.hostname or 'localhost',
-                    'PORT': str(parsed.port or 5432),
-                    'OPTIONS': {'client_encoding': 'utf-8'},
-                }
+            query = parse_qs(parsed.query)
+            options = {'client_encoding': 'utf-8'}
+            host = parsed.hostname or 'localhost'
+            port = str(parsed.port or 5432)
+            sslmode = query.get('sslmode', [None])[0]
+            if sslmode:
+                options['sslmode'] = sslmode
+            elif host.endswith('.supabase.co') or host.endswith('.supabase.com'):
+                options['sslmode'] = 'require'
+            db_config = {
+                'ENGINE': 'django.db.backends.postgresql',
+                'NAME': parsed.path.lstrip('/') or 'postgres',
+                'USER': unquote(parsed.username or ''),
+                'PASSWORD': unquote(parsed.password or ''),
+                'HOST': host,
+                'PORT': port,
+                'OPTIONS': options,
             }
+            # Supabase's Transaction Pooler (PgBouncer on port 6543) does not
+            # support persistent connections or server-side cursors.
+            if port == '6543' or 'pooler.supabase.com' in host:
+                db_config['CONN_MAX_AGE'] = 0
+                db_config['DISABLE_SERVER_SIDE_CURSORS'] = True
+            return {'default': db_config}
         if scheme in ('sqlite', 'file', 'sqlite3'):
             # Conventions (same as dj-database-url):
             #   sqlite:///relative.db        -> relative to BASE_DIR

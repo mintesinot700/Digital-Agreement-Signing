@@ -97,7 +97,10 @@ api.interceptors.response.use(
 // Authenticated file download helper (e.g. agreement summary PDFs)
 export async function downloadAuthedFile(url, filename) {
   const token = localStorage.getItem(ACCESS_TOKEN);
-  const response = await fetch(`${baseURL}${url}`.replace(/([^:]\/)\/+/g, '$1'), {
+  const fullUrl = /^https?:\/\//i.test(url)
+    ? url
+    : `${baseURL}/${url.replace(/^\/+/, '')}`;
+  const response = await fetch(fullUrl, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
     credentials: 'include',
   });

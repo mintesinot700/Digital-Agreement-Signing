@@ -317,7 +317,7 @@ const AdminDashboard = () => {
     const handleDownloadPdf = async (agreementId, name) => {
         try {
             const filename = `agreement_${agreementId}_${(name || 'summary').replace(/\s+/g, '_')}.pdf`;
-            await downloadAuthedFile(`api/agreement/${agreementId}/pdf/`, filename);
+            await downloadAuthedFile(`/api/agreement/${agreementId}/pdf/`, filename);
         } catch (err) {
             console.error('PDF download failed:', err);
             setError('Failed to download the agreement PDF. Please try again.');
