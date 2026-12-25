@@ -154,11 +154,17 @@ def generate_agreement_pdf(agreement, verification_url=None) -> bytes:
         agreement.pdf_agreement.type_of_agreement if agreement.pdf_agreement else '—'
     )
 
+    national_id_display = '—'
+    if agreement.national_id:
+        suffix = ' (Verified)' if agreement.national_id_verified else ' (Unverified)'
+        national_id_display = f'{agreement.national_id}{suffix}'
+
     rows = [
         ('Agreement type', template_name),
         ('Full name', agreement.your_name),
         ("Father's name", agreement.father_name),
         ("Grand father's name", agreement.grand_father_name),
+        ('National ID (Fayda)', national_id_display),
         ('Gender', gender_display),
         ('Address', agreement.address),
         ('City', agreement.city),
@@ -185,43 +191,24 @@ def generate_agreement_pdf(agreement, verification_url=None) -> bytes:
     story.append(detail_table)
     story.append(Spacer(1, 0.5 * cm))
 
-    # --- Signature block ---
-    story.append(Paragraph('Signature', section_style))
-    sig_img = _load_image_flowable(agreement, 'signature', width=6 * cm, height=2.6 * cm)
-    if sig_img:
-        signature_block = Table([[sig_img]], colWidths=[7 * cm], rowHeights=[3 * cm])
-        signature_block.setStyle(TableStyle([
-            ('BOX', (0, 0), (-1, -1), 0.6, HexColor('#9fa8da')),
-            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-            ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
-            ('LEFTPADDING', (0, 0), (-1, -1), 8),
-            ('RIGHTPADDING', (0, 0), (-1, -1), 8),
-        ]))
-        story.append(signature_block)
-    else:
-        story.append(Paragraph('(signature not available)', styles['Italic']))
-
-    story.append(Spacer(1, 0.4 * cm))
-
-    # --- Attached identity documents (profile photo + ID photo) ---
-    story.append(Paragraph('Attached Identity Documents', section_style))
-    profile_img = _load_image_flowable(agreement, 'profile_photo', width=6.5 * cm, height=4.2 * cm)
-    id_img = _load_image_flowable(agreement, 'photo_of_userID', width=6.5 * cm, height=4.2 * cm)
-    attachments_table = Table(
+    # --- Signature & Profile Photo side by side ---
+    profile_img = _load_image_flowable(agreement, 'profile_photo', width=6.0 * cm, height=2.6 * cm)
+    sig_img = _load_image_flowable(agreement, 'signature', width=6.0 * cm, height=2.6 * cm)
+    media_table = Table(
         [
             [
+                Paragraph('Signature', label_style),
                 Paragraph('Profile Photo', label_style),
-                Paragraph('Government ID / Identity Document', label_style),
             ],
             [
+                sig_img if sig_img else Paragraph('(signature not available)', styles['Italic']),
                 profile_img if profile_img else Paragraph('(not available)', styles['Italic']),
-                id_img if id_img else Paragraph('(not available)', styles['Italic']),
             ],
         ],
         colWidths=[8.25 * cm, 8.25 * cm],
-        rowHeights=[0.7 * cm, 4.8 * cm],
+        rowHeights=[0.7 * cm, 3.4 * cm],
     )
-    attachments_table.setStyle(TableStyle([
+    media_table.setStyle(TableStyle([
         ('BACKGROUND', (0, 0), (-1, 0), LIGHT_ROW),
         ('GRID', (0, 0), (-1, -1), 0.4, HexColor('#c5cae9')),
         ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
@@ -229,7 +216,7 @@ def generate_agreement_pdf(agreement, verification_url=None) -> bytes:
         ('TOPPADDING', (0, 0), (-1, -1), 5),
         ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
     ]))
-    story.append(attachments_table)
+    story.append(media_table)
 
     generated_at = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
     story.append(Spacer(1, 0.5 * cm))

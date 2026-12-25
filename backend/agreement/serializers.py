@@ -65,14 +65,23 @@ class AgreementSerializer(serializers.ModelSerializer):
             'document_hash',
             'submitted_ip',
             'submitted_user_agent',
+            'national_id_verified',
+            'national_id_verified_at',
         ]
         # The model gives these ImageFields a default, which makes DRF treat
-        # them as optional; a signing platform must always receive them.
+        # them as optional; a signing platform must always receive signature + profile photo.
         extra_kwargs = {
             'signature': {'required': True, 'allow_null': False},
             'profile_photo': {'required': True, 'allow_null': False},
-            'photo_of_userID': {'required': True, 'allow_null': False},
+            'photo_of_userID': {'required': False, 'allow_null': True},
+            'national_id': {'required': True, 'allow_blank': False},
         }
+
+    def validate_national_id(self, value):
+        cleaned = (value or '').strip()
+        if not re.fullmatch(r'^\d{12}$', cleaned):
+            raise serializers.ValidationError('National ID (Fayda FIN) must be exactly 12 digits.')
+        return cleaned
 
     def validate(self, attrs):
         pdf_agreement = attrs.get('pdf_agreement')

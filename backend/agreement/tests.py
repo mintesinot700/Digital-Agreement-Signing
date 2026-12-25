@@ -13,16 +13,33 @@ from reportlab.pdfgen import canvas as pdf_canvas
 
 from rest_framework.test import APIClient
 
+from datetime import timedelta
+from django.utils import timezone
 from accounts.models import UserAccounts
-from .models import Agreement, AuditLog, Pdf_agreement
+from .models import Agreement, AuditLog, NationalIDOTP, Pdf_agreement
 
 AGREEMENT_URL = '/api/agreement/'
 MY_AGREEMENTS_URL = '/api/my-agreements/'
 AGREEMENT_LIST_URL = '/api/agreement_list/'
 AUDIT_LOG_URL = '/api/audit-log/'
+SEND_OTP_URL = '/api/national-id/send-otp/'
+VERIFY_OTP_URL = '/api/national-id/verify-otp/'
+TEST_NATIONAL_ID = '123456789012'
 
 PNG_1X1 = None
 SMALL_PDF = None
+
+
+def mark_national_id_verified(user, national_id=TEST_NATIONAL_ID):
+    return NationalIDOTP.objects.create(
+        user=user,
+        national_id=national_id,
+        email=user.email,
+        otp_hash='0' * 64,
+        expires_at=timezone.now() + timedelta(minutes=10),
+        verified_at=timezone.now(),
+        consumed=False,
+    )
 
 
 def make_png():
@@ -67,8 +84,8 @@ def base_agreement_payload(pdf_agreement_id, **overrides):
         'nationality': 'Ethiopian',
         'phone_number': '+251911234567',
         'email_account': 'john@example.com',
+        'national_id': TEST_NATIONAL_ID,
         'profile_photo': image_file('profile.png'),
-        'photo_of_userID': image_file('userid.png'),
         'signature': image_file('signature.png'),
     }
     payload.update(overrides)
@@ -100,6 +117,7 @@ class AgreementTestBase(TestCase):
 class AgreementCreateAPITest(AgreementTestBase):
     def test_submit_agreement_success(self):
         self.client.force_authenticate(user=self.user)
+        mark_national_id_verified(self.user)
         response = self.client.post(
             AGREEMENT_URL, base_agreement_payload(self.template.id), format='multipart'
         )
@@ -108,9 +126,12 @@ class AgreementCreateAPITest(AgreementTestBase):
         self.assertEqual(agreement.user, self.user)
         self.assertEqual(agreement.status, 'pending')
         self.assertEqual(agreement.pdf_agreement_name, 'Rental Agreement')
+        self.assertEqual(agreement.national_id, TEST_NATIONAL_ID)
+        self.assertTrue(agreement.national_id_verified)
 
     def test_submission_writes_audit_log_and_sends_confirmation_email(self):
         self.client.force_authenticate(user=self.user)
+        mark_national_id_verified(self.user)
         self.client.post(
             AGREEMENT_URL, base_agreement_payload(self.template.id), format='multipart'
         )
@@ -447,6 +468,7 @@ class AuditActorAPITest(AgreementTestBase):
     def test_create_status_change_and_delete_record_real_actor(self):
         # Create by signer
         self.client.force_authenticate(user=self.user)
+        mark_national_id_verified(self.user)
         create_res = self.client.post(
             AGREEMENT_URL, base_agreement_payload(self.template.id), format='multipart'
         )
@@ -486,6 +508,7 @@ class AuditActorAPITest(AgreementTestBase):
 class AgreementVerificationAPITest(AgreementTestBase):
     def test_submission_generates_hash_code_and_captures_metadata(self):
         self.client.force_authenticate(user=self.user)
+        mark_national_id_verified(self.user)
         payload = base_agreement_payload(
             self.template.id,
             document_hash='0' * 64,
@@ -509,6 +532,7 @@ class AgreementVerificationAPITest(AgreementTestBase):
 
     def test_public_verify_endpoint_returns_safe_fields_only(self):
         self.client.force_authenticate(user=self.user)
+        mark_national_id_verified(self.user)
         create_res = self.client.post(
             AGREEMENT_URL, base_agreement_payload(self.template.id), format='multipart'
         )
@@ -523,11 +547,13 @@ class AgreementVerificationAPITest(AgreementTestBase):
         self.assertEqual(verify_res.data['verification_code'], str(agreement.verification_code))
         self.assertEqual(verify_res.data['document_hash'], agreement.document_hash)
         self.assertEqual(verify_res.data['signer_name'], agreement.your_name)
+        self.assertEqual(verify_res.data['national_id_masked'], '••••••••9012')
+        self.assertTrue(verify_res.data['national_id_verified'])
         self.assertTrue(len(verify_res.data['events']) >= 1)
 
-        # Ensure private PII fields are never exposed
+        # Ensure private PII fields (and full national_id) are never exposed
         for forbidden_key in (
-            'email_account', 'phone_number', 'address',
+            'email_account', 'phone_number', 'address', 'national_id',
             'profile_photo', 'photo_of_userID', 'signature', 'submitted_ip',
         ):
             self.assertNotIn(forbidden_key, verify_res.data)
@@ -540,6 +566,7 @@ class AgreementVerificationAPITest(AgreementTestBase):
     def test_summary_pdf_includes_certificate_page(self):
         from pypdf import PdfReader
         self.client.force_authenticate(user=self.user)
+        mark_national_id_verified(self.user)
         create_res = self.client.post(
             AGREEMENT_URL, base_agreement_payload(self.template.id), format='multipart'
         )
@@ -549,11 +576,12 @@ class AgreementVerificationAPITest(AgreementTestBase):
         pdf_bytes = b''.join(pdf_res.streaming_content)
         self.assertTrue(pdf_bytes.startswith(b'%PDF'))
         reader = PdfReader(io.BytesIO(pdf_bytes))
-        # Original template (1 page) + Summary/Signature/Attachments + Certificate of Completion
+        # Original template (1 page) + Summary/Signature/Profile + Certificate of Completion
         self.assertGreaterEqual(len(reader.pages), 3)
 
     def test_media_and_pdf_survive_missing_disk_files(self):
         self.client.force_authenticate(user=self.user)
+        mark_national_id_verified(self.user)
         create_res = self.client.post(
             AGREEMENT_URL, base_agreement_payload(self.template.id), format='multipart'
         )
@@ -561,16 +589,15 @@ class AgreementVerificationAPITest(AgreementTestBase):
         agreement = Agreement.objects.get(pk=create_res.data['id'])
         self.assertTrue(agreement.signature_data)
         self.assertTrue(agreement.profile_photo_data)
-        self.assertTrue(agreement.photo_of_userID_data)
 
         # Simulate ephemeral Cloud Run restart wiping local media files.
-        for field_name in ('signature', 'profile_photo', 'photo_of_userID'):
+        for field_name in ('signature', 'profile_photo'):
             stored = getattr(agreement, field_name)
             if stored and stored.storage.exists(stored.name):
                 stored.storage.delete(stored.name)
 
         # Authenticated file endpoints must still serve from DB copy.
-        for field_name in ('signature', 'profile_photo', 'photo_of_userID'):
+        for field_name in ('signature', 'profile_photo'):
             file_res = self.client.get(f'/api/agreement/{agreement.id}/file/{field_name}/')
             self.assertEqual(file_res.status_code, 200)
             self.assertTrue(b''.join(file_res.streaming_content))
@@ -582,5 +609,72 @@ class AgreementVerificationAPITest(AgreementTestBase):
         reader = PdfReader(io.BytesIO(b''.join(pdf_res.streaming_content)))
         extracted = '\n'.join(page.extract_text() or '' for page in reader.pages)
         self.assertNotIn('(signature not available)', extracted)
+
+
+class NationalIDOTPAPITest(AgreementTestBase):
+    def test_invalid_fayda_fin_rejected(self):
+        self.client.force_authenticate(user=self.user)
+        res = self.client.post(SEND_OTP_URL, {'national_id': '12345'}, format='json')
+        self.assertEqual(res.status_code, 400)
+        res2 = self.client.post(SEND_OTP_URL, {'national_id': '1234567890ab'}, format='json')
+        self.assertEqual(res2.status_code, 400)
+
+    def test_submit_without_otp_verification_rejected(self):
+        self.client.force_authenticate(user=self.user)
+        res = self.client.post(
+            AGREEMENT_URL, base_agreement_payload(self.template.id), format='multipart'
+        )
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('national_id', res.data)
+
+    def test_send_verify_otp_and_single_use_on_submit(self):
+        import os
+        from unittest import mock
+
+        self.client.force_authenticate(user=self.user)
+        with mock.patch.dict(os.environ, {'OTP_DEMO_MODE': '1'}):
+            send_res = self.client.post(
+                SEND_OTP_URL,
+                {'national_id': TEST_NATIONAL_ID, 'email': 'signer@example.com'},
+                format='json',
+            )
+        self.assertEqual(send_res.status_code, 200)
+        code = send_res.data['demo_otp']
+        self.assertEqual(len(code), 6)
+
+        # Wrong OTP fails and increments attempts
+        bad_res = self.client.post(
+            VERIFY_OTP_URL,
+            {'national_id': TEST_NATIONAL_ID, 'otp': '000000' if code != '000000' else '111111'},
+            format='json',
+        )
+        self.assertEqual(bad_res.status_code, 400)
+        self.assertEqual(NationalIDOTP.objects.first().attempts, 1)
+
+        # Correct OTP verifies
+        ok_res = self.client.post(
+            VERIFY_OTP_URL,
+            {'national_id': TEST_NATIONAL_ID, 'otp': code},
+            format='json',
+        )
+        self.assertEqual(ok_res.status_code, 200)
+        self.assertTrue(ok_res.data['verified'])
+
+        # First submission succeeds and consumes OTP
+        sub_res = self.client.post(
+            AGREEMENT_URL, base_agreement_payload(self.template.id), format='multipart'
+        )
+        self.assertEqual(sub_res.status_code, 201)
+        agreement = Agreement.objects.get(pk=sub_res.data['id'])
+        self.assertEqual(agreement.national_id, TEST_NATIONAL_ID)
+        self.assertTrue(agreement.national_id_verified)
+        self.assertTrue(NationalIDOTP.objects.first().consumed)
+
+        # Second submission reusing same OTP must fail
+        sub_res_2 = self.client.post(
+            AGREEMENT_URL, base_agreement_payload(self.template.id), format='multipart'
+        )
+        self.assertEqual(sub_res_2.status_code, 400)
+
 
 

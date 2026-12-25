@@ -115,6 +115,15 @@ function VerifyAgreement() {
                 <label>Signer Name</label>
                 <span>{result.signer_name}</span>
               </div>
+              {result.national_id_masked && (
+                <div className="verify-field">
+                  <label>National ID (Fayda)</label>
+                  <span>
+                    {result.national_id_masked}{' '}
+                    {result.national_id_verified ? '✓ Verified' : ''}
+                  </span>
+                </div>
+              )}
               <div className="verify-field">
                 <label>Current Status</label>
                 <span>

@@ -1,9 +1,18 @@
+import hashlib
+import hmac
 from io import BytesIO
 import mimetypes
 from pathlib import Path
+import re
+import secrets
+from datetime import timedelta
 
+from django.conf import settings
+from django.core.mail import send_mail
 from django.http import FileResponse
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAdminUser, IsAuthenticated, AllowAny
@@ -12,10 +21,29 @@ from rest_framework import status
 from rest_framework.parsers import JSONParser, MultiPartParser, FormParser
 
 from config.pagination import StandardResultsSetPagination
-from .models import Agreement, Pdf_agreement, AuditLog
+from .models import Agreement, Pdf_agreement, AuditLog, NationalIDOTP
 from .pdf_service import generate_agreement_pdf
 from .signals import audit_actor, log_action
 from .serializers import AgreementSerializer, Pdf_agreementSerializer, AuditLogSerializer
+
+FAYDA_FIN_RE = re.compile(r'^\d{12}$')
+OTP_RE = re.compile(r'^\d{6}$')
+OTP_TTL_SECONDS = 600  # 10 minutes
+OTP_MAX_ATTEMPTS = 5
+
+
+def _hash_otp(code: str) -> str:
+    return hashlib.sha256(f'{settings.SECRET_KEY}:{code}'.encode('utf-8')).hexdigest()
+
+
+def _is_otp_demo_mode() -> bool:
+    import os
+    flag = os.environ.get('OTP_DEMO_MODE', '').strip().lower()
+    if flag in ('1', 'true', 'yes', 'on'):
+        return True
+    if flag in ('0', 'false', 'no', 'off'):
+        return False
+    return 'console.EmailBackend' in getattr(settings, 'EMAIL_BACKEND', '')
 
 
 def _get_client_ip(request):
@@ -32,13 +60,34 @@ class AgreementCreateView(CreateAPIView):
     serializer_class = AgreementSerializer
 
     def perform_create(self, serializer):
+        national_id = serializer.validated_data.get('national_id', '')
+        otp_record = (
+            NationalIDOTP.objects.filter(
+                user=self.request.user,
+                national_id=national_id,
+                verified_at__isnull=False,
+                consumed=False,
+                verified_at__gte=timezone.now() - timedelta(hours=1),
+            )
+            .order_by('-verified_at')
+            .first()
+        )
+        if not otp_record:
+            raise ValidationError({
+                'national_id': 'Please verify your 12-digit National ID (Fayda FIN) via OTP before submitting.'
+            })
+
         user_agent = (self.request.META.get('HTTP_USER_AGENT') or '')[:500]
         with audit_actor(self.request.user):
             serializer.save(
                 user=self.request.user,
                 submitted_ip=_get_client_ip(self.request),
                 submitted_user_agent=user_agent,
+                national_id_verified=True,
+                national_id_verified_at=otp_record.verified_at,
             )
+        otp_record.consumed = True
+        otp_record.save(update_fields=['consumed'])
 
 
 # List of the logged-in user's own agreements
@@ -202,16 +251,145 @@ class AgreementVerifyView(APIView):
             for entry in AuditLog.objects.filter(agreement_id=agreement.pk).order_by('timestamp')
         ]
 
+        masked_nid = ''
+        if agreement.national_id and len(agreement.national_id) == 12:
+            masked_nid = f'••••••••{agreement.national_id[-4:]}'
+
         return Response({
             'valid': True,
             'verification_code': str(agreement.verification_code),
             'document_hash': agreement.document_hash,
             'agreement_type': agreement.pdf_agreement_name or '—',
             'signer_name': agreement.your_name,
+            'national_id_masked': masked_nid,
+            'national_id_verified': bool(agreement.national_id_verified),
             'status': agreement.status,
             'status_display': agreement.get_status_display(),
             'submitted_at': agreement.submited_date,
             'events': events,
+        }, status=status.HTTP_200_OK)
+
+
+class NationalIDSendOTPView(APIView):
+    """POST /api/national-id/send-otp/ — generate and send a 6-digit OTP for a
+    12-digit Ethiopian National ID (Fayda FIN).
+
+    Currently delivers via the configured Django email backend (pluggable for
+    SMS or live Fayda eKYC later). Returns `demo_otp` only when running in demo
+    mode (console email backend or OTP_DEMO_MODE=1)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        national_id = str(request.data.get('national_id') or '').strip()
+        if not FAYDA_FIN_RE.match(national_id):
+            return Response(
+                {'national_id': 'National ID (Fayda FIN) must be exactly 12 digits.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        email = str(request.data.get('email') or request.user.email or '').strip().lower()
+        code = f'{secrets.randbelow(1_000_000):06d}'
+        expires_at = timezone.now() + timedelta(seconds=OTP_TTL_SECONDS)
+
+        NationalIDOTP.objects.create(
+            user=request.user,
+            national_id=national_id,
+            email=email,
+            otp_hash=_hash_otp(code),
+            expires_at=expires_at,
+        )
+
+        if email and '@' in email:
+            try:
+                send_mail(
+                    subject='Your National ID verification code — SignFlow',
+                    message=(
+                        f'Your 6-digit verification code for National ID '
+                        f'••••••••{national_id[-4:]} is:\n\n'
+                        f'    {code}\n\n'
+                        f'This code expires in 10 minutes. Do not share it with anyone.'
+                    ),
+                    from_email=settings.DEFAULT_FROM_EMAIL,
+                    recipient_list=[email],
+                    fail_silently=True,
+                )
+            except Exception:
+                pass
+
+        payload = {
+            'message': f'A 6-digit OTP has been sent to {email or "your registered contact"}.',
+            'national_id': national_id,
+            'expires_in_seconds': OTP_TTL_SECONDS,
+            'delivery': 'email',
+        }
+        if _is_otp_demo_mode():
+            payload['demo_otp'] = code
+        return Response(payload, status=status.HTTP_200_OK)
+
+
+class NationalIDVerifyOTPView(APIView):
+    """POST /api/national-id/verify-otp/ — verify a 6-digit OTP for a 12-digit
+    Ethiopian National ID (Fayda FIN)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        national_id = str(request.data.get('national_id') or '').strip()
+        otp_code = str(request.data.get('otp') or '').strip()
+
+        if not FAYDA_FIN_RE.match(national_id):
+            return Response(
+                {'national_id': 'National ID (Fayda FIN) must be exactly 12 digits.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not OTP_RE.match(otp_code):
+            return Response(
+                {'otp': 'OTP code must be exactly 6 digits.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        record = (
+            NationalIDOTP.objects.filter(
+                user=request.user,
+                national_id=national_id,
+                consumed=False,
+            )
+            .order_by('-created_at')
+            .first()
+        )
+        if not record:
+            return Response(
+                {'detail': 'No pending OTP found for this National ID. Please request a new code.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if record.expires_at < timezone.now():
+            return Response(
+                {'detail': 'OTP has expired. Please request a new code.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if record.attempts >= OTP_MAX_ATTEMPTS:
+            return Response(
+                {'detail': 'Too many incorrect attempts. Please request a new OTP.'},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+
+        if not hmac.compare_digest(record.otp_hash, _hash_otp(otp_code)):
+            record.attempts += 1
+            record.save(update_fields=['attempts'])
+            return Response(
+                {'detail': 'Invalid OTP code. Please try again.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not record.verified_at:
+            record.verified_at = timezone.now()
+            record.save(update_fields=['verified_at'])
+
+        return Response({
+            'verified': True,
+            'national_id': national_id,
+            'verified_at': record.verified_at,
         }, status=status.HTTP_200_OK)
 
 

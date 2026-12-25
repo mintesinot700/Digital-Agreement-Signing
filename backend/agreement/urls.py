@@ -7,6 +7,8 @@ from .views import (
     AgreementPDFDownloadView,
     AgreementVerifyView,
     MyAgreementsListView,
+    NationalIDSendOTPView,
+    NationalIDVerifyOTPView,
     pdf_file_view,
     pdf_sample_view,
     Pdf_agreementCreateView,
@@ -23,6 +25,10 @@ urlpatterns = [
     path('agreement/<int:pk>/file/<str:field_name>/', AgreementFileView.as_view(), name="agreement-file"),
     path('agreement/<int:pk>/pdf/', AgreementPDFDownloadView.as_view(), name="agreement-pdf"),
     path('my-agreements/', MyAgreementsListView.as_view(), name="my-agreements"),
+
+    # National ID (Fayda FIN) OTP verification
+    path('national-id/send-otp/', NationalIDSendOTPView.as_view(), name="national-id-send-otp"),
+    path('national-id/verify-otp/', NationalIDVerifyOTPView.as_view(), name="national-id-verify-otp"),
 
     # public verification
     path('verify/<uuid:verification_code>/', AgreementVerifyView.as_view(), name="agreement-verify"),

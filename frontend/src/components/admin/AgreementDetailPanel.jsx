@@ -38,6 +38,14 @@ const AgreementDetailPanel = ({ agreement, loading, error, onDownloadPdf, onBack
                             <span>{agreement.grand_father_name || 'N/A'}</span>
                         </div>
                         <div className="info-group">
+                            <strong>National ID (Fayda FIN)</strong>
+                            <span>
+                                {agreement.national_id
+                                    ? `${agreement.national_id} ${agreement.national_id_verified ? '✓ Verified' : '(Unverified)'}`
+                                    : 'N/A'}
+                            </span>
+                        </div>
+                        <div className="info-group">
                             <strong>Gender</strong>
                             <span>{agreement.gender_display || agreement.gender || 'N/A'}</span>
                         </div>
@@ -121,15 +129,6 @@ const AgreementDetailPanel = ({ agreement, loading, error, onDownloadPdf, onBack
                             src={getImageUrl(agreement.profile_photo)}
                             alt="User profile"
                             fallbackText="No profile photo available"
-                            style={{ maxWidth: '100%', maxHeight: '200px' }}
-                        />
-                    </div>
-                    <div><strong>Photo of ID</strong></div>
-                    <div className="signature-box">
-                        <AuthenticatedImage
-                            src={getImageUrl(agreement.photo_of_userID)}
-                            alt="User ID document"
-                            fallbackText="No photo of ID available"
                             style={{ maxWidth: '100%', maxHeight: '200px' }}
                         />
                     </div>

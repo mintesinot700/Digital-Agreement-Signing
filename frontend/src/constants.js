@@ -27,5 +27,7 @@ export const API_ENDPOINTS = {
   USER_LIST: "api/UserListView/",
   PDF_AGREEMENTS: "api/pdf_agreement/",
   AUDIT_LOG: "api/audit-log/",
-  VERIFY: "api/verify/"
+  VERIFY: "api/verify/",
+  SEND_NATIONAL_ID_OTP: "api/national-id/send-otp/",
+  VERIFY_NATIONAL_ID_OTP: "api/national-id/verify-otp/"
 };

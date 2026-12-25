@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   FaFileSignature, FaSignOutAlt, FaFileContract, FaIdCard, FaMapMarkerAlt,
-  FaAddressBook, FaCloudUploadAlt, FaPenNib, FaCheckCircle, FaSyncAlt, FaDownload,
+  FaAddressBook, FaShieldAlt, FaPenNib, FaCheckCircle, FaSyncAlt, FaDownload,
 } from 'react-icons/fa';
 import api, { downloadAuthedFile } from '../api';
 import { ACCESS_TOKEN, API_ENDPOINTS } from '../constants';
@@ -13,7 +13,7 @@ const initialState = {
   profile_photo: null,
   nationality: '',
   signature: null,
-  photo_of_userID: null,
+  national_id: '',
   phone_number: '',
   email_account: '',
   city: '',
@@ -33,11 +33,17 @@ const AgreementForm = () => {
   const [success, setSuccess] = useState(false);
   const [backendErrors, setBackendErrors] = useState(null);
   const [profilePreview, setProfilePreview] = useState(null);
-  const [userIDPreview, setUserIDPreview] = useState(null);
   const navigate = useNavigate();
   const profileInputRef = useRef();
-  const userIDInputRef = useRef();
   const signatureCanvasRef = useRef(null);
+  const [otpCode, setOtpCode] = useState('');
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpSending, setOtpSending] = useState(false);
+  const [otpVerifying, setOtpVerifying] = useState(false);
+  const [otpVerified, setOtpVerified] = useState(false);
+  const [otpMessage, setOtpMessage] = useState('');
+  const [otpError, setOtpError] = useState('');
+  const [demoOtp, setDemoOtp] = useState('');
   const [isDrawing, setIsDrawing] = useState(false);
   const [signatureDataURL, setSignatureDataURL] = useState(null);
   const [agreementTitles, setAgreementTitles] = useState([]);
@@ -181,11 +187,10 @@ const AgreementForm = () => {
       newErrors.phone_number = 'Valid phone number (9-15 digits) required.';
     if (!form.email_account || !emailRegex.test(form.email_account))
       newErrors.email_account = 'Valid email address required.';
-    if (!form.photo_of_userID) newErrors.photo_of_userID = 'User ID photo is required.';
-    else if (!['image/jpeg', 'image/jpg', 'image/png', 'image/gif'].includes(form.photo_of_userID.type))
-      newErrors.photo_of_userID = 'User ID photo must be JPG, PNG, or GIF.';
-    else if (form.photo_of_userID.size > MAX_IMAGE_SIZE)
-      newErrors.photo_of_userID = 'User ID photo must be less than 5MB.';
+    if (!/^\d{12}$/.test(form.national_id))
+      newErrors.national_id = 'National ID (Fayda FIN) must be exactly 12 digits.';
+    else if (!otpVerified)
+      newErrors.national_id = 'Please verify your National ID via OTP before submitting.';
     if (!form.gender || !['M', 'F'].includes(form.gender))
       newErrors.gender = 'Please select a valid gender (Male or Female).';
     if (!signatureDataURL) newErrors.signature = 'Signature is required.';
@@ -200,11 +205,78 @@ const AgreementForm = () => {
       if (name === 'profile_photo') {
         setProfilePreview(file ? URL.createObjectURL(file) : null);
       }
-      if (name === 'photo_of_userID') {
-        setUserIDPreview(file ? URL.createObjectURL(file) : null);
-      }
+    } else if (name === 'national_id') {
+      const digitsOnly = value.replace(/\D/g, '').slice(0, 12);
+      setForm((prev) => ({ ...prev, national_id: digitsOnly }));
+      setOtpVerified(false);
+      setOtpSent(false);
+      setOtpCode('');
+      setOtpMessage('');
+      setOtpError('');
+      setDemoOtp('');
     } else {
       setForm((prev) => ({ ...prev, [name]: value }));
+    }
+  };
+
+  const handleSendOtp = async () => {
+    setOtpError('');
+    setOtpMessage('');
+    setDemoOtp('');
+    if (!/^\d{12}$/.test(form.national_id)) {
+      setOtpError('Enter a valid 12-digit Fayda FIN first.');
+      return;
+    }
+    setOtpSending(true);
+    try {
+      const res = await api.post(API_ENDPOINTS.SEND_NATIONAL_ID_OTP, {
+        national_id: form.national_id,
+        email: form.email_account || '',
+      });
+      setOtpSent(true);
+      setOtpVerified(false);
+      setOtpMessage(res.data?.message || 'OTP sent.');
+      if (res.data?.demo_otp) {
+        setDemoOtp(res.data.demo_otp);
+      }
+    } catch (err) {
+      setOtpError(
+        err.response?.data?.national_id ||
+        err.response?.data?.detail ||
+        'Could not send OTP. Please try again.'
+      );
+    } finally {
+      setOtpSending(false);
+    }
+  };
+
+  const handleVerifyOtp = async () => {
+    setOtpError('');
+    setOtpMessage('');
+    if (!/^\d{6}$/.test(otpCode)) {
+      setOtpError('Enter the 6-digit OTP code.');
+      return;
+    }
+    setOtpVerifying(true);
+    try {
+      const res = await api.post(API_ENDPOINTS.VERIFY_NATIONAL_ID_OTP, {
+        national_id: form.national_id,
+        otp: otpCode,
+      });
+      if (res.data?.verified) {
+        setOtpVerified(true);
+        setOtpMessage('National ID verified successfully.');
+        setDemoOtp('');
+        setErrors((prev) => ({ ...prev, national_id: undefined }));
+      }
+    } catch (err) {
+      setOtpError(
+        err.response?.data?.otp ||
+        err.response?.data?.detail ||
+        'Invalid OTP code. Please try again.'
+      );
+    } finally {
+      setOtpVerifying(false);
     }
   };
 
@@ -224,9 +296,13 @@ const AgreementForm = () => {
 
   const resetFileInputs = () => {
     if (profileInputRef.current) profileInputRef.current.value = '';
-    if (userIDInputRef.current) userIDInputRef.current.value = '';
     setProfilePreview(null);
-    setUserIDPreview(null);
+    setOtpCode('');
+    setOtpSent(false);
+    setOtpVerified(false);
+    setOtpMessage('');
+    setOtpError('');
+    setDemoOtp('');
     clearSignature();
   };
 
@@ -605,34 +681,108 @@ const AgreementForm = () => {
                   <span className="error-message" id="email_account_backend_error">{backendErrors.email_account.join(', ')}</span>
                 )}
               </div>
-              {/* Uploads Section */}
-              <h3 className="section-title"><FaCloudUploadAlt className="section-icon" /> Uploads</h3>
-              <div className={`form-row file-upload-row ${errors.photo_of_userID ? 'has-error' : ''}`}>
-                <label htmlFor="photo_of_userID">Photo of User ID:</label>
-                <input
-                  ref={userIDInputRef}
-                  type="file"
-                  required
-                  name="photo_of_userID"
-                  id="photo_of_userID"
-                  accept="image/jpeg,image/jpg,image/png,image/gif"
-                  onChange={handleChange}
-                  className="hidden-file-input"
-                  aria-invalid={!!errors.photo_of_userID}
-                  aria-describedby="photo_of_userID_error"
-                />
-                <label htmlFor="photo_of_userID" className="custom-file-upload-button">
-                  {userIDPreview ? (
-                    <img src={userIDPreview} alt="User ID Preview" className="file-preview-img" />
-                  ) : (
-                    'Choose File'
-                  )}
-                </label>
-                {errors.photo_of_userID && (
-                  <span className="error-message" id="photo_of_userID_error">{errors.photo_of_userID}</span>
+              {/* National ID (Fayda FIN) Verification Section */}
+              <h3 className="section-title"><FaShieldAlt className="section-icon" /> National ID Verification (Fayda FIN)</h3>
+              <div className={`form-row ${errors.national_id ? 'has-error' : ''}`}>
+                <label htmlFor="national_id">12-Digit Fayda FIN:</label>
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <input
+                    type="text"
+                    id="national_id"
+                    name="national_id"
+                    inputMode="numeric"
+                    maxLength={12}
+                    placeholder="e.g. 123456789012"
+                    value={form.national_id}
+                    onChange={handleChange}
+                    required
+                    style={{ flex: '1 1 180px' }}
+                    aria-invalid={!!errors.national_id}
+                  />
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={handleSendOtp}
+                    disabled={otpSending || form.national_id.length !== 12}
+                    style={{ whiteSpace: 'nowrap', padding: '10px 14px' }}
+                  >
+                    {otpSending ? 'Sending…' : otpSent ? 'Resend OTP' : 'Send OTP'}
+                  </button>
+                </div>
+
+                {demoOtp && (
+                  <div
+                    style={{
+                      marginTop: '6px',
+                      padding: '8px 10px',
+                      borderRadius: '6px',
+                      background: '#eef2ff',
+                      border: '1px solid #c7d2fe',
+                      color: '#1e3a8a',
+                      fontSize: '0.85rem',
+                    }}
+                  >
+                    Demo OTP code (no SMTP/SMS configured): <strong>{demoOtp}</strong>
+                  </div>
                 )}
-                {backendErrors?.photo_of_userID && (
-                  <span className="error-message" id="photo_of_userID_backend_error">{backendErrors.photo_of_userID.join(', ')}</span>
+
+                {otpSent && !otpVerified && (
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginTop: '8px', flexWrap: 'wrap' }}>
+                    <input
+                      type="text"
+                      id="national_id_otp"
+                      inputMode="numeric"
+                      maxLength={6}
+                      placeholder="Enter 6-digit OTP"
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      style={{ flex: '1 1 150px' }}
+                    />
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      onClick={handleVerifyOtp}
+                      disabled={otpVerifying || otpCode.length !== 6}
+                      style={{ whiteSpace: 'nowrap', padding: '10px 14px' }}
+                    >
+                      {otpVerifying ? 'Verifying…' : 'Verify OTP'}
+                    </button>
+                  </div>
+                )}
+
+                {otpVerified && (
+                  <div
+                    style={{
+                      marginTop: '8px',
+                      color: '#15803d',
+                      fontWeight: 600,
+                      fontSize: '0.9rem',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                    }}
+                  >
+                    <FaCheckCircle /> National ID verified via OTP
+                  </div>
+                )}
+
+                {otpMessage && !otpVerified && !otpError && (
+                  <span style={{ display: 'block', marginTop: '6px', fontSize: '0.85rem', color: '#475569' }}>
+                    {otpMessage}
+                  </span>
+                )}
+                {otpError && (
+                  <span className="error-message" role="alert">{otpError}</span>
+                )}
+                {errors.national_id && (
+                  <span className="error-message" id="national_id_error">{errors.national_id}</span>
+                )}
+                {backendErrors?.national_id && (
+                  <span className="error-message" id="national_id_backend_error">
+                    {Array.isArray(backendErrors.national_id)
+                      ? backendErrors.national_id.join(', ')
+                      : String(backendErrors.national_id)}
+                  </span>
                 )}
               </div>
             </div>

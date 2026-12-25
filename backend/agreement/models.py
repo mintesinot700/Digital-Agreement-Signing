@@ -228,12 +228,36 @@ class Agreement(models.Model):
 # Submited_date of the Agreement
     submited_date = models.DateTimeField(auto_now_add=True)
 
-# Photo_of_userID
+# Photo_of_userID (deprecated — kept optional so legacy agreements remain intact)
     photo_of_userID = models.ImageField(
         upload_to='images/userID_photo',
-        blank=False,
-        null=False,
-        default='unknown', 
+        blank=True,
+        null=True,
+        default='',
+    )
+
+# Ethiopian National ID (Fayda FIN — 12 digits, verified via OTP)
+    national_id = models.CharField(
+        max_length=12,
+        blank=True,
+        default='',
+        db_index=True,
+        validators=[
+            RegexValidator(
+                regex=r'^\d{12}$',
+                message='National ID (Fayda FIN) must be exactly 12 digits.',
+            )
+        ],
+        help_text='12-digit Ethiopian National ID (Fayda FIN).',
+    )
+    national_id_verified = models.BooleanField(
+        default=False,
+        help_text='True once the National ID has been verified via OTP.',
+    )
+    national_id_verified_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text='Timestamp when the National ID OTP verification succeeded.',
     )
         
 # Signature of the user 
@@ -350,6 +374,8 @@ class Agreement(models.Model):
             'nationality': self.nationality or '',
             'phone_number': self.phone_number or '',
             'email_account': self.email_account or '',
+            'national_id': self.national_id or '',
+            'national_id_verified': bool(self.national_id_verified),
         }
         digest.update(json.dumps(payload, sort_keys=True, ensure_ascii=True).encode('utf-8'))
 
@@ -424,3 +450,30 @@ class AuditLog(models.Model):
 
     def __str__(self):
         return f"[{self.timestamp:%Y-%m-%d %H:%M}] {self.action} by {self.actor_name or 'system'}"
+
+
+class NationalIDOTP(models.Model):
+    """Stores hashed 6-digit OTP challenges for verifying a 12-digit Fayda FIN."""
+
+    user = models.ForeignKey(
+        UserAccounts,
+        on_delete=models.CASCADE,
+        related_name='national_id_otps',
+    )
+    national_id = models.CharField(max_length=12, db_index=True)
+    email = models.EmailField(max_length=200, blank=True, default='')
+    otp_hash = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    verified_at = models.DateTimeField(null=True, blank=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    consumed = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = 'National ID OTP'
+        verbose_name_plural = 'National ID OTPs'
+
+    def __str__(self):
+        status_label = 'consumed' if self.consumed else ('verified' if self.verified_at else 'pending')
+        return f"{self.user.username} · {self.national_id[-4:]} ({status_label})"
