@@ -115,12 +115,13 @@ function VerifyAgreement() {
                 <label>Signer Name</label>
                 <span>{result.signer_name}</span>
               </div>
-              {result.national_id_masked && (
+              {(result.national_id_masked || result.national_id_verified) && (
                 <div className="verify-field">
                   <label>National ID (Fayda)</label>
                   <span>
-                    {result.national_id_masked}{' '}
-                    {result.national_id_verified ? '✓ Verified' : ''}
+                    {result.national_id_method === 'fayda_oidc'
+                      ? 'VeriFayda 2.0 (OIDC) ✓ Verified'
+                      : `${result.national_id_masked}${result.national_id_verified ? ' ✓ Verified' : ''}`}
                   </span>
                 </div>
               )}

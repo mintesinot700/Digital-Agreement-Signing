@@ -15,6 +15,10 @@ from .views import (
     Pdf_agreementUpdateDestroyView,
     Pdf_agreementListView,
     AuditLogListView,
+    FaydaAuthorizeView,
+    FaydaCallbackView,
+    FaydaSessionView,
+    FaydaStatusView,
 )
 
 urlpatterns = [
@@ -29,6 +33,12 @@ urlpatterns = [
     # National ID (Fayda FIN) OTP verification
     path('national-id/send-otp/', NationalIDSendOTPView.as_view(), name="national-id-send-otp"),
     path('national-id/verify-otp/', NationalIDVerifyOTPView.as_view(), name="national-id-verify-otp"),
+
+    # VeriFayda 2.0 (OIDC / eSignet)
+    path('fayda/status/', FaydaStatusView.as_view(), name="fayda-status"),
+    path('fayda/authorize/', FaydaAuthorizeView.as_view(), name="fayda-authorize"),
+    path('fayda/callback/', FaydaCallbackView.as_view(), name="fayda-callback"),
+    path('fayda/session/<str:state>/', FaydaSessionView.as_view(), name="fayda-session"),
 
     # public verification
     path('verify/<uuid:verification_code>/', AgreementVerifyView.as_view(), name="agreement-verify"),

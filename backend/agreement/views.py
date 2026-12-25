@@ -7,9 +7,11 @@ import re
 import secrets
 from datetime import timedelta
 
+from urllib.parse import urlencode
+
 from django.conf import settings
 from django.core.mail import send_mail
-from django.http import FileResponse
+from django.http import FileResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -21,7 +23,8 @@ from rest_framework import status
 from rest_framework.parsers import JSONParser, MultiPartParser, FormParser
 
 from config.pagination import StandardResultsSetPagination
-from .models import Agreement, Pdf_agreement, AuditLog, NationalIDOTP
+from . import fayda_service
+from .models import Agreement, Pdf_agreement, AuditLog, NationalIDOTP, FaydaVerificationSession
 from .pdf_service import generate_agreement_pdf
 from .signals import audit_actor, log_action
 from .serializers import AgreementSerializer, Pdf_agreementSerializer, AuditLogSerializer
@@ -60,7 +63,47 @@ class AgreementCreateView(CreateAPIView):
     serializer_class = AgreementSerializer
 
     def perform_create(self, serializer):
-        national_id = serializer.validated_data.get('national_id', '')
+        fayda_state = (serializer.validated_data.pop('fayda_state', '') or '').strip()
+        national_id = (serializer.validated_data.get('national_id', '') or '').strip()
+        user_agent = (self.request.META.get('HTTP_USER_AGENT') or '')[:500]
+        client_ip = _get_client_ip(self.request)
+
+        if fayda_state:
+            fayda_session = (
+                FaydaVerificationSession.objects.filter(
+                    user=self.request.user,
+                    state=fayda_state,
+                    verified_at__isnull=False,
+                    consumed=False,
+                    verified_at__gte=timezone.now() - timedelta(hours=1),
+                )
+                .first()
+            )
+            if not fayda_session:
+                raise ValidationError({
+                    'national_id': 'Your VeriFayda verification session is invalid, expired, or already used.'
+                })
+
+            with audit_actor(self.request.user):
+                serializer.save(
+                    user=self.request.user,
+                    submitted_ip=client_ip,
+                    submitted_user_agent=user_agent,
+                    national_id_verified=True,
+                    national_id_verified_at=fayda_session.verified_at,
+                    national_id_method='fayda_oidc',
+                    fayda_sub=fayda_session.sub,
+                    fayda_claims_hash=fayda_session.claims_hash,
+                )
+            fayda_session.consumed = True
+            fayda_session.save(update_fields=['consumed'])
+            return
+
+        if not national_id:
+            raise ValidationError({
+                'national_id': 'Please verify your National ID via VeriFayda or enter your 12-digit Fayda FIN and verify via OTP.'
+            })
+
         otp_record = (
             NationalIDOTP.objects.filter(
                 user=self.request.user,
@@ -77,14 +120,14 @@ class AgreementCreateView(CreateAPIView):
                 'national_id': 'Please verify your 12-digit National ID (Fayda FIN) via OTP before submitting.'
             })
 
-        user_agent = (self.request.META.get('HTTP_USER_AGENT') or '')[:500]
         with audit_actor(self.request.user):
             serializer.save(
                 user=self.request.user,
-                submitted_ip=_get_client_ip(self.request),
+                submitted_ip=client_ip,
                 submitted_user_agent=user_agent,
                 national_id_verified=True,
                 national_id_verified_at=otp_record.verified_at,
+                national_id_method='otp',
             )
         otp_record.consumed = True
         otp_record.save(update_fields=['consumed'])
@@ -263,6 +306,7 @@ class AgreementVerifyView(APIView):
             'signer_name': agreement.your_name,
             'national_id_masked': masked_nid,
             'national_id_verified': bool(agreement.national_id_verified),
+            'national_id_method': agreement.national_id_method or '',
             'status': agreement.status,
             'status_display': agreement.get_status_display(),
             'submitted_at': agreement.submited_date,
@@ -453,3 +497,194 @@ class AuditLogListView(ListAPIView):
 
     def get_queryset(self):
         return AuditLog.objects.select_related('actor').all()
+
+
+# VeriFayda 2.0 (Ethiopian National ID — OIDC / eSignet)
+# ---------------------------------------------------------------------------
+def _fayda_frontend_redirect_url(**params) -> str:
+    base = (getattr(settings, 'FAYDA_FRONTEND_REDIRECT', '/') or '/').strip()
+    sep = '&' if '?' in base else '?'
+    return f'{base}{sep}{urlencode(params)}' if params else base
+
+
+class FaydaStatusView(APIView):
+    """GET /api/fayda/status/ — report whether live VeriFayda OIDC is active."""
+
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        configured = fayda_service.is_fayda_configured()
+        enabled = fayda_service.is_fayda_enabled()
+        return Response({
+            'fayda_enabled': enabled,
+            'fayda_configured': configured,
+            'authorize_url': settings.FAYDA_AUTHORIZE_URL if enabled else '',
+            'fallback_otp': True,
+        }, status=status.HTTP_200_OK)
+
+
+class FaydaAuthorizeView(APIView):
+    """POST /api/fayda/authorize/ — create a stateful PKCE OIDC session and
+    return the VeriFayda / eSignet authorize URL to redirect the signer to."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        if not fayda_service.is_fayda_enabled():
+            return Response(
+                {
+                    'detail': (
+                        'VeriFayda 2.0 OIDC is not enabled on this server yet. '
+                        'Please use the 12-digit FIN OTP fallback or configure Fayda Relying Party credentials.'
+                    )
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        state = secrets.token_urlsafe(32)
+        nonce = secrets.token_urlsafe(32)
+        code_verifier = secrets.token_urlsafe(48)
+        ttl = getattr(settings, 'FAYDA_SESSION_TTL_SECONDS', 600)
+
+        FaydaVerificationSession.objects.create(
+            user=request.user,
+            state=state,
+            nonce=nonce,
+            code_verifier=code_verifier,
+            expires_at=timezone.now() + timedelta(seconds=ttl),
+        )
+
+        try:
+            authorize_url = fayda_service.build_authorize_url(
+                state=state,
+                nonce=nonce,
+                code_verifier=code_verifier,
+            )
+        except fayda_service.FaydaError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+        return Response({
+            'authorize_url': authorize_url,
+            'state': state,
+            'expires_in_seconds': ttl,
+        }, status=status.HTTP_200_OK)
+
+
+class FaydaCallbackView(APIView):
+    """GET /api/fayda/callback/ — OIDC redirect handler invoked by Fayda eSignet.
+    Exchanges ``code`` using RS256 ``private_key_jwt``, fetches ``/oidc/userinfo``,
+    stores normalized verified claims on the session, and redirects back to the SPA."""
+
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        error_param = request.query_params.get('error')
+        error_desc = request.query_params.get('error_description') or error_param or ''
+        state = (request.query_params.get('state') or '').strip()
+        code = (request.query_params.get('code') or '').strip()
+
+        if not state:
+            return HttpResponseRedirect(
+                _fayda_frontend_redirect_url(fayda_error='missing_state')
+            )
+
+        session = FaydaVerificationSession.objects.filter(state=state).first()
+        if not session:
+            return HttpResponseRedirect(
+                _fayda_frontend_redirect_url(fayda_error='invalid_state')
+            )
+        if session.consumed:
+            return HttpResponseRedirect(
+                _fayda_frontend_redirect_url(fayda_error='session_used')
+            )
+        if session.expires_at < timezone.now():
+            session.error = 'Session expired.'
+            session.save(update_fields=['error'])
+            return HttpResponseRedirect(
+                _fayda_frontend_redirect_url(fayda_error='session_expired')
+            )
+        if error_param:
+            session.error = error_desc[:255]
+            session.save(update_fields=['error'])
+            return HttpResponseRedirect(
+                _fayda_frontend_redirect_url(fayda_error=error_param)
+            )
+        if not code:
+            session.error = 'Missing authorization code.'
+            session.save(update_fields=['error'])
+            return HttpResponseRedirect(
+                _fayda_frontend_redirect_url(fayda_error='missing_code')
+            )
+
+        try:
+            tokens = fayda_service.exchange_code_for_tokens(
+                code=code,
+                code_verifier=session.code_verifier,
+            )
+            raw_claims = fayda_service.fetch_userinfo(tokens['access_token'])
+            claims = fayda_service.normalize_claims(raw_claims)
+            claims_hash = fayda_service.hash_claims(claims)
+        except fayda_service.FaydaError as exc:
+            session.error = str(exc)[:255]
+            session.save(update_fields=['error'])
+            return HttpResponseRedirect(
+                _fayda_frontend_redirect_url(fayda_error='exchange_failed')
+            )
+
+        session.sub = claims.get('sub', '')
+        session.verified_claims = claims
+        session.claims_hash = claims_hash
+        session.verified_at = timezone.now()
+        session.error = ''
+        session.save(
+            update_fields=['sub', 'verified_claims', 'claims_hash', 'verified_at', 'error']
+        )
+
+        return HttpResponseRedirect(
+            _fayda_frontend_redirect_url(fayda_verified='1', state=state)
+        )
+
+
+class FaydaSessionView(APIView):
+    """GET /api/fayda/session/<state>/ — return normalized verified claims to the
+    authenticated signer who initiated the VeriFayda session."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, state):
+        session = FaydaVerificationSession.objects.filter(
+            state=state,
+            user=request.user,
+        ).first()
+        if not session:
+            return Response(
+                {'detail': 'Verification session not found.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        if session.consumed:
+            return Response(
+                {'detail': 'This verification session has already been used.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not session.verified_at:
+            return Response(
+                {
+                    'verified': False,
+                    'error': session.error or 'Verification not yet completed.',
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if session.verified_at < timezone.now() - timedelta(hours=1):
+            return Response(
+                {'detail': 'Verification session has expired. Please verify again.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response({
+            'verified': True,
+            'state': session.state,
+            'verified_at': session.verified_at,
+            'claims_hash': session.claims_hash,
+            'claims': session.verified_claims,
+        }, status=status.HTTP_200_OK)
+

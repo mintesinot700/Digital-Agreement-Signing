@@ -155,8 +155,10 @@ def generate_agreement_pdf(agreement, verification_url=None) -> bytes:
     )
 
     national_id_display = '—'
-    if agreement.national_id:
-        suffix = ' (Verified)' if agreement.national_id_verified else ' (Unverified)'
+    if agreement.national_id_method == 'fayda_oidc' and agreement.national_id_verified:
+        national_id_display = 'Verified via VeriFayda 2.0 (OIDC / eSignet)'
+    elif agreement.national_id:
+        suffix = ' (Verified via OTP)' if agreement.national_id_verified else ' (Unverified)'
         national_id_display = f'{agreement.national_id}{suffix}'
 
     rows = [
@@ -251,6 +253,15 @@ def generate_agreement_pdf(agreement, verification_url=None) -> bytes:
         ('Submitted IP', Paragraph(str(agreement.submitted_ip or '—'), value_style)),
         ('User-Agent', Paragraph(ua_display, small_style)),
     ]
+    if agreement.national_id_verified:
+        method_label = (
+            'VeriFayda 2.0 (OIDC / eSignet)'
+            if agreement.national_id_method == 'fayda_oidc'
+            else 'National ID (Fayda FIN) OTP'
+        )
+        cert_rows.append(('Identity Check', Paragraph(method_label, value_style)))
+    if agreement.fayda_claims_hash:
+        cert_rows.append(('Fayda Claims Hash', Paragraph(agreement.fayda_claims_hash, mono_style)))
     cert_table = Table(
         [[Paragraph(label, label_style), val] for label, val in cert_rows],
         colWidths=[4.5 * cm, 12 * cm],

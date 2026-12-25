@@ -44,6 +44,12 @@ const AgreementForm = () => {
   const [otpMessage, setOtpMessage] = useState('');
   const [otpError, setOtpError] = useState('');
   const [demoOtp, setDemoOtp] = useState('');
+  const [faydaEnabled, setFaydaEnabled] = useState(false);
+  const [faydaStarting, setFaydaStarting] = useState(false);
+  const [faydaState, setFaydaState] = useState('');
+  const [faydaVerified, setFaydaVerified] = useState(false);
+  const [faydaClaims, setFaydaClaims] = useState(null);
+  const [faydaError, setFaydaError] = useState('');
   const [isDrawing, setIsDrawing] = useState(false);
   const [signatureDataURL, setSignatureDataURL] = useState(null);
   const [agreementTitles, setAgreementTitles] = useState([]);
@@ -88,7 +94,72 @@ const AgreementForm = () => {
     };
     fetchAgreementTitles();
     fetchMyAgreements();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
+  useEffect(() => {
+    const fetchFaydaStatus = async () => {
+      try {
+        const res = await api.get(API_ENDPOINTS.FAYDA_STATUS);
+        setFaydaEnabled(Boolean(res.data?.fayda_enabled));
+      } catch {
+        setFaydaEnabled(false);
+      }
+    };
+    fetchFaydaStatus();
+
+    const params = new URLSearchParams(window.location.search);
+    const returnedState = params.get('state');
+    const verifiedFlag = params.get('fayda_verified');
+    const errorFlag = params.get('fayda_error');
+
+    if (errorFlag) {
+      setFaydaError(`VeriFayda verification did not complete (${errorFlag}). Please try again.`);
+      window.history.replaceState({}, document.title, window.location.pathname);
+      return;
+    }
+
+    if (verifiedFlag === '1' && returnedState) {
+      const loadFaydaSession = async () => {
+        try {
+          const res = await api.get(`${API_ENDPOINTS.FAYDA_SESSION}${encodeURIComponent(returnedState)}/`);
+          if (res.data?.verified) {
+            const claims = res.data.claims || {};
+            setFaydaState(res.data.state);
+            setFaydaVerified(true);
+            setFaydaClaims(claims);
+            setFaydaError('');
+            setErrors((prev) => ({ ...prev, national_id: undefined }));
+
+            const nameParts = (claims.name || '').trim().split(/\s+/).filter(Boolean);
+            setForm((prev) => ({
+              ...prev,
+              your_name: nameParts[0] || prev.your_name,
+              father_name: nameParts[1] || prev.father_name,
+              grand_father_name: nameParts.slice(2).join(' ') || prev.grand_father_name,
+              gender: claims.gender || prev.gender,
+              phone_number: claims.phone_number || prev.phone_number,
+              email_account: claims.email || prev.email_account,
+              address: claims.address || prev.address,
+              city: claims.city || prev.city,
+              nationality: claims.nationality || prev.nationality,
+            }));
+          }
+        } catch (err) {
+          setFaydaError(
+            err.response?.data?.detail ||
+            err.response?.data?.error ||
+            'Could not load your VeriFayda verification session. Please try again.'
+          );
+        } finally {
+          window.history.replaceState({}, document.title, window.location.pathname);
+        }
+      };
+      loadFaydaSession();
+    }
+  }, []);
+
+  useEffect(() => {
     const canvas = signatureCanvasRef.current;
     if (canvas) {
       const ctx = canvas.getContext('2d');
@@ -187,10 +258,12 @@ const AgreementForm = () => {
       newErrors.phone_number = 'Valid phone number (9-15 digits) required.';
     if (!form.email_account || !emailRegex.test(form.email_account))
       newErrors.email_account = 'Valid email address required.';
-    if (!/^\d{12}$/.test(form.national_id))
-      newErrors.national_id = 'National ID (Fayda FIN) must be exactly 12 digits.';
-    else if (!otpVerified)
-      newErrors.national_id = 'Please verify your National ID via OTP before submitting.';
+    if (!(faydaVerified && faydaState)) {
+      if (!/^\d{12}$/.test(form.national_id))
+        newErrors.national_id = 'National ID (Fayda FIN) must be exactly 12 digits.';
+      else if (!otpVerified)
+        newErrors.national_id = 'Please verify your National ID via OTP before submitting.';
+    }
     if (!form.gender || !['M', 'F'].includes(form.gender))
       newErrors.gender = 'Please select a valid gender (Male or Female).';
     if (!signatureDataURL) newErrors.signature = 'Signature is required.';
@@ -280,6 +353,26 @@ const AgreementForm = () => {
     }
   };
 
+  const handleStartFayda = async () => {
+    setFaydaError('');
+    setFaydaStarting(true);
+    try {
+      const res = await api.post(API_ENDPOINTS.FAYDA_AUTHORIZE);
+      if (res.data?.authorize_url) {
+        window.location.href = res.data.authorize_url;
+        return;
+      }
+      setFaydaError('Could not start VeriFayda verification.');
+    } catch (err) {
+      setFaydaError(
+        err.response?.data?.detail ||
+        'VeriFayda 2.0 (eSignet) is not available right now. Please use the OTP fallback.'
+      );
+    } finally {
+      setFaydaStarting(false);
+    }
+  };
+
   const handleAgreementSelection = (e) => {
     setSelectedAgreement(e.target.value);
   };
@@ -303,6 +396,10 @@ const AgreementForm = () => {
     setOtpMessage('');
     setOtpError('');
     setDemoOtp('');
+    setFaydaState('');
+    setFaydaVerified(false);
+    setFaydaClaims(null);
+    setFaydaError('');
     clearSignature();
   };
 
@@ -332,6 +429,9 @@ const AgreementForm = () => {
       if (form[key] !== null && key !== 'signature') {
         formDataToSend.append(key, form[key]);
       }
+    }
+    if (faydaVerified && faydaState) {
+      formDataToSend.append('fayda_state', faydaState);
     }
     if (signatureDataURL) {
       const signatureBlob = await (await fetch(signatureDataURL)).blob();
@@ -684,33 +784,92 @@ const AgreementForm = () => {
               {/* National ID (Fayda FIN) Verification Section */}
               <h3 className="section-title"><FaShieldAlt className="section-icon" /> National ID Verification (Fayda FIN)</h3>
               <div className={`form-row ${errors.national_id ? 'has-error' : ''}`}>
-                <label htmlFor="national_id">12-Digit Fayda FIN:</label>
-                <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                  <input
-                    type="text"
-                    id="national_id"
-                    name="national_id"
-                    inputMode="numeric"
-                    maxLength={12}
-                    placeholder="e.g. 123456789012"
-                    value={form.national_id}
-                    onChange={handleChange}
-                    required
-                    style={{ flex: '1 1 180px' }}
-                    aria-invalid={!!errors.national_id}
-                  />
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={handleSendOtp}
-                    disabled={otpSending || form.national_id.length !== 12}
-                    style={{ whiteSpace: 'nowrap', padding: '10px 14px' }}
-                  >
-                    {otpSending ? 'Sending…' : otpSent ? 'Resend OTP' : 'Send OTP'}
-                  </button>
-                </div>
+                {faydaEnabled && (
+                  <div style={{ marginBottom: '12px' }}>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      onClick={handleStartFayda}
+                      disabled={faydaStarting}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '10px 16px' }}
+                    >
+                      <FaShieldAlt />
+                      {faydaStarting
+                        ? 'Redirecting to Fayda…'
+                        : faydaVerified
+                        ? 'Re-verify with Fayda (eSignet)'
+                        : 'Verify with Fayda (eSignet SMS OTP)'}
+                    </button>
+                  </div>
+                )}
 
-                {demoOtp && (
+                {faydaVerified && (
+                  <div
+                    style={{
+                      marginBottom: '10px',
+                      padding: '10px 12px',
+                      borderRadius: '6px',
+                      background: '#f0fdf4',
+                      border: '1px solid #bbf7d0',
+                      color: '#166534',
+                      fontSize: '0.9rem',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                    }}
+                  >
+                    <FaCheckCircle />
+                    <span>
+                      Identity verified via <strong>VeriFayda 2.0 (eSignet)</strong>
+                      {faydaClaims?.name ? ` — ${faydaClaims.name}` : ''}.
+                    </span>
+                  </div>
+                )}
+
+                {faydaError && (
+                  <span className="error-message" role="alert" style={{ display: 'block', marginBottom: '8px' }}>
+                    {faydaError}
+                  </span>
+                )}
+
+                {!faydaVerified && (
+                  <>
+                    <label htmlFor="national_id">
+                      {faydaEnabled ? 'Or verify with 12-Digit Fayda FIN (OTP fallback):' : '12-Digit Fayda FIN:'}
+                    </label>
+                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                      <input
+                        type="text"
+                        id="national_id"
+                        name="national_id"
+                        inputMode="numeric"
+                        maxLength={12}
+                        placeholder="e.g. 123456789012"
+                        value={form.national_id}
+                        onChange={handleChange}
+                        required={!faydaEnabled}
+                        style={{ flex: '1 1 180px' }}
+                        aria-invalid={!!errors.national_id}
+                      />
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={handleSendOtp}
+                        disabled={otpSending || form.national_id.length !== 12}
+                        style={{ whiteSpace: 'nowrap', padding: '10px 14px' }}
+                      >
+                        {otpSending ? 'Sending…' : otpSent ? 'Resend OTP' : 'Send OTP'}
+                      </button>
+                    </div>
+                    {!faydaEnabled && (
+                      <span style={{ display: 'block', marginTop: '6px', fontSize: '0.82rem', color: '#64748b' }}>
+                        Live Fayda SMS OTP (eSignet / VeriFayda 2.0) activates automatically once NIDP Relying Party credentials are configured.
+                      </span>
+                    )}
+                  </>
+                )}
+
+                {demoOtp && !faydaVerified && (
                   <div
                     style={{
                       marginTop: '6px',
@@ -726,7 +885,7 @@ const AgreementForm = () => {
                   </div>
                 )}
 
-                {otpSent && !otpVerified && (
+                {otpSent && !otpVerified && !faydaVerified && (
                   <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginTop: '8px', flexWrap: 'wrap' }}>
                     <input
                       type="text"
@@ -750,7 +909,7 @@ const AgreementForm = () => {
                   </div>
                 )}
 
-                {otpVerified && (
+                {otpVerified && !faydaVerified && (
                   <div
                     style={{
                       marginTop: '8px',
@@ -766,12 +925,12 @@ const AgreementForm = () => {
                   </div>
                 )}
 
-                {otpMessage && !otpVerified && !otpError && (
+                {otpMessage && !otpVerified && !otpError && !faydaVerified && (
                   <span style={{ display: 'block', marginTop: '6px', fontSize: '0.85rem', color: '#475569' }}>
                     {otpMessage}
                   </span>
                 )}
-                {otpError && (
+                {otpError && !faydaVerified && (
                   <span className="error-message" role="alert">{otpError}</span>
                 )}
                 {errors.national_id && (

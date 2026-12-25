@@ -29,5 +29,8 @@ export const API_ENDPOINTS = {
   AUDIT_LOG: "api/audit-log/",
   VERIFY: "api/verify/",
   SEND_NATIONAL_ID_OTP: "api/national-id/send-otp/",
-  VERIFY_NATIONAL_ID_OTP: "api/national-id/verify-otp/"
+  VERIFY_NATIONAL_ID_OTP: "api/national-id/verify-otp/",
+  FAYDA_STATUS: "api/fayda/status/",
+  FAYDA_AUTHORIZE: "api/fayda/authorize/",
+  FAYDA_SESSION: "api/fayda/session/"
 };

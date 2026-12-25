@@ -348,3 +348,24 @@ if not DEBUG:
     SECURE_HSTS_INCLUDE_SUBDOMAINS = True
     SECURE_HSTS_PRELOAD = True
     SECURE_CONTENT_TYPE_NOSNIFF = True
+
+
+# VeriFayda 2.0 (Ethiopian National ID — OIDC / eSignet)
+# ---------------------------------------------------------------
+# Disabled by default until official NIDP Relying Party credentials are supplied.
+# When FAYDA_ENABLED=False, the app falls back to the existing National ID OTP flow.
+FAYDA_ENABLED = env_bool('FAYDA_ENABLED', False)
+FAYDA_AUTHORIZE_URL = env('FAYDA_AUTHORIZE_URL', 'https://esignet.ida.fayda.et/authorize')
+FAYDA_TOKEN_URL = env('FAYDA_TOKEN_URL', 'https://esignet.ida.fayda.et/v1/esignet/oauth/v2/token')
+FAYDA_USERINFO_URL = env('FAYDA_USERINFO_URL', 'https://esignet.ida.fayda.et/v1/esignet/oidc/userinfo')
+FAYDA_CLIENT_ID = env('FAYDA_CLIENT_ID', '')
+FAYDA_REDIRECT_URI = env('FAYDA_REDIRECT_URI', '')
+FAYDA_PRIVATE_KEY_PEM = env('FAYDA_PRIVATE_KEY_PEM', '')
+FAYDA_PRIVATE_KEY_PATH = env('FAYDA_PRIVATE_KEY_PATH', '')
+FAYDA_SCOPES = env('FAYDA_SCOPES', 'openid profile email phone')
+FAYDA_ACR_VALUES = env('FAYDA_ACR_VALUES', 'mosip:idp:acr:generated-code')
+FAYDA_CLAIMS_LOCALES = env('FAYDA_CLAIMS_LOCALES', 'en')
+FAYDA_FRONTEND_REDIRECT = env('FAYDA_FRONTEND_REDIRECT', '/')
+FAYDA_SESSION_TTL_SECONDS = int(env('FAYDA_SESSION_TTL_SECONDS', 600))
+FAYDA_REQUEST_TIMEOUT_SECONDS = int(env('FAYDA_REQUEST_TIMEOUT_SECONDS', 15))
+

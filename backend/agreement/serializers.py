@@ -40,6 +40,7 @@ class AgreementSerializer(serializers.ModelSerializer):
     gender_display = serializers.CharField(source='get_gender_display', read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)
     submitted_by = serializers.CharField(source='user.username', read_only=True, default=None)
+    fayda_state = serializers.CharField(write_only=True, required=False, allow_blank=True)
 
     pdf_agreement = serializers.PrimaryKeyRelatedField(
         queryset=Pdf_agreement.objects.all(),
@@ -67,6 +68,9 @@ class AgreementSerializer(serializers.ModelSerializer):
             'submitted_user_agent',
             'national_id_verified',
             'national_id_verified_at',
+            'national_id_method',
+            'fayda_sub',
+            'fayda_claims_hash',
         ]
         # The model gives these ImageFields a default, which makes DRF treat
         # them as optional; a signing platform must always receive signature + profile photo.
@@ -74,11 +78,13 @@ class AgreementSerializer(serializers.ModelSerializer):
             'signature': {'required': True, 'allow_null': False},
             'profile_photo': {'required': True, 'allow_null': False},
             'photo_of_userID': {'required': False, 'allow_null': True},
-            'national_id': {'required': True, 'allow_blank': False},
+            'national_id': {'required': False, 'allow_blank': True},
         }
 
     def validate_national_id(self, value):
         cleaned = (value or '').strip()
+        if not cleaned:
+            return ''
         if not re.fullmatch(r'^\d{12}$', cleaned):
             raise serializers.ValidationError('National ID (Fayda FIN) must be exactly 12 digits.')
         return cleaned

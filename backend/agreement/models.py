@@ -259,6 +259,25 @@ class Agreement(models.Model):
         blank=True,
         help_text='Timestamp when the National ID OTP verification succeeded.',
     )
+    national_id_method = models.CharField(
+        max_length=20,
+        blank=True,
+        default='',
+        help_text='How the National ID was verified: otp or fayda_oidc.',
+    )
+    fayda_sub = models.CharField(
+        max_length=255,
+        blank=True,
+        default='',
+        db_index=True,
+        help_text='Pairwise subject identifier returned by VeriFayda 2.0 OIDC.',
+    )
+    fayda_claims_hash = models.CharField(
+        max_length=64,
+        blank=True,
+        default='',
+        help_text='SHA-256 hash of verified identity claims returned by VeriFayda.',
+    )
         
 # Signature of the user 
     signature = models.ImageField(
@@ -376,6 +395,9 @@ class Agreement(models.Model):
             'email_account': self.email_account or '',
             'national_id': self.national_id or '',
             'national_id_verified': bool(self.national_id_verified),
+            'national_id_method': self.national_id_method or '',
+            'fayda_sub': self.fayda_sub or '',
+            'fayda_claims_hash': self.fayda_claims_hash or '',
         }
         digest.update(json.dumps(payload, sort_keys=True, ensure_ascii=True).encode('utf-8'))
 
@@ -477,3 +499,33 @@ class NationalIDOTP(models.Model):
     def __str__(self):
         status_label = 'consumed' if self.consumed else ('verified' if self.verified_at else 'pending')
         return f"{self.user.username} · {self.national_id[-4:]} ({status_label})"
+
+
+class FaydaVerificationSession(models.Model):
+    """Tracks a single VeriFayda 2.0 OIDC / eSignet authorization flow."""
+
+    user = models.ForeignKey(
+        UserAccounts,
+        on_delete=models.CASCADE,
+        related_name='fayda_sessions',
+    )
+    state = models.CharField(max_length=128, unique=True, db_index=True)
+    nonce = models.CharField(max_length=128)
+    code_verifier = models.CharField(max_length=128, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    verified_at = models.DateTimeField(null=True, blank=True)
+    sub = models.CharField(max_length=255, blank=True, default='')
+    verified_claims = models.JSONField(default=dict, blank=True)
+    claims_hash = models.CharField(max_length=64, blank=True, default='')
+    error = models.CharField(max_length=255, blank=True, default='')
+    consumed = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = 'Fayda OIDC session'
+        verbose_name_plural = 'Fayda OIDC sessions'
+
+    def __str__(self):
+        status_label = 'consumed' if self.consumed else ('verified' if self.verified_at else 'pending')
+        return f"{self.user.username} · {self.state[:8]} ({status_label})"

@@ -677,4 +677,146 @@ class NationalIDOTPAPITest(AgreementTestBase):
         self.assertEqual(sub_res_2.status_code, 400)
 
 
+class FaydaOIDCTests(AgreementTestBase):
+    """Tests for VeriFayda 2.0 OIDC / eSignet flow with mocked network calls."""
 
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        cls.private_key_pem = private_key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        ).decode('utf-8')
+        cls.public_key_pem = private_key.public_key().public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        ).decode('utf-8')
+
+    def setUp(self):
+        super().setUp()
+        self.client.force_authenticate(user=self.user)
+
+    def test_status_disabled_by_default(self):
+        with self.settings(FAYDA_ENABLED=False):
+            res = self.client.get('/api/fayda/status/')
+        self.assertEqual(res.status_code, 200)
+        self.assertFalse(res.data['fayda_enabled'])
+        self.assertTrue(res.data['fallback_otp'])
+
+    def test_authorize_returns_503_when_disabled(self):
+        with self.settings(FAYDA_ENABLED=False):
+            res = self.client.post('/api/fayda/authorize/')
+        self.assertEqual(res.status_code, 503)
+
+    def test_client_assertion_is_valid_rs256_jwt(self):
+        import jwt as pyjwt
+        from agreement import fayda_service
+
+        with self.settings(
+            FAYDA_ENABLED=True,
+            FAYDA_CLIENT_ID='test-client-id',
+            FAYDA_REDIRECT_URI='https://example.com/api/fayda/callback/',
+            FAYDA_TOKEN_URL='https://esignet.ida.fayda.et/v1/esignet/oauth/v2/token',
+            FAYDA_PRIVATE_KEY_PEM=self.private_key_pem,
+        ):
+            token = fayda_service.build_client_assertion()
+            decoded = pyjwt.decode(
+                token,
+                self.public_key_pem,
+                algorithms=['RS256'],
+                audience='https://esignet.ida.fayda.et/v1/esignet/oauth/v2/token',
+            )
+        self.assertEqual(decoded['iss'], 'test-client-id')
+        self.assertEqual(decoded['sub'], 'test-client-id')
+        self.assertIn('jti', decoded)
+
+    def test_full_fayda_oidc_flow_and_single_use_binding(self):
+        from unittest.mock import patch
+        from urllib.parse import parse_qs, urlparse
+        from agreement.models import FaydaVerificationSession
+
+        fayda_settings = dict(
+            FAYDA_ENABLED=True,
+            FAYDA_CLIENT_ID='test-client-id',
+            FAYDA_REDIRECT_URI='https://example.com/api/fayda/callback/',
+            FAYDA_AUTHORIZE_URL='https://esignet.ida.fayda.et/authorize',
+            FAYDA_TOKEN_URL='https://esignet.ida.fayda.et/v1/esignet/oauth/v2/token',
+            FAYDA_USERINFO_URL='https://esignet.ida.fayda.et/v1/esignet/oidc/userinfo',
+            FAYDA_PRIVATE_KEY_PEM=self.private_key_pem,
+            FAYDA_FRONTEND_REDIRECT='/',
+        )
+
+        with self.settings(**fayda_settings):
+            # 1. Initiate authorize URL
+            auth_res = self.client.post('/api/fayda/authorize/')
+            self.assertEqual(auth_res.status_code, 200)
+            state = auth_res.data['state']
+            parsed = urlparse(auth_res.data['authorize_url'])
+            qs = parse_qs(parsed.query)
+            self.assertEqual(parsed.netloc, 'esignet.ida.fayda.et')
+            self.assertEqual(qs['client_id'], ['test-client-id'])
+            self.assertEqual(qs['state'], [state])
+            self.assertEqual(qs['code_challenge_method'], ['S256'])
+
+            # 2. Simulate Fayda callback with mocked token + userinfo exchange
+            mock_claims = {
+                'sub': 'fayda-pairwise-sub-12345',
+                'name': 'Abebe Kebede Bekele',
+                'gender': 'Male',
+                'phone_number': '+251911223344',
+                'email': 'abebe@example.com',
+                'address': {'formatted': 'Bole Subcity', 'locality': 'Addis Ababa', 'country': 'Ethiopian'},
+            }
+            with (
+                patch('agreement.fayda_service.exchange_code_for_tokens', return_value={'access_token': 'tok-123'}),
+                patch('agreement.fayda_service.fetch_userinfo', return_value=mock_claims),
+            ):
+                cb_res = self.client.get('/api/fayda/callback/', {'code': 'auth-code-1', 'state': state})
+
+            self.assertEqual(cb_res.status_code, 302)
+            self.assertIn('fayda_verified=1', cb_res['Location'])
+            self.assertIn(f'state={state}', cb_res['Location'])
+
+            # 3. Authenticated signer fetches verified session claims
+            sess_res = self.client.get(f'/api/fayda/session/{state}/')
+            self.assertEqual(sess_res.status_code, 200)
+            self.assertTrue(sess_res.data['verified'])
+            self.assertEqual(sess_res.data['claims']['name'], 'Abebe Kebede Bekele')
+
+            # 4. Submit agreement using fayda_state (without manual 12-digit FIN)
+            payload = base_agreement_payload(self.template.id)
+            payload.pop('national_id', None)
+            payload['fayda_state'] = state
+            sub_res = self.client.post(AGREEMENT_URL, payload, format='multipart')
+            self.assertEqual(sub_res.status_code, 201, sub_res.data)
+
+            agreement = Agreement.objects.get(pk=sub_res.data['id'])
+            self.assertTrue(agreement.national_id_verified)
+            self.assertEqual(agreement.national_id_method, 'fayda_oidc')
+            self.assertEqual(agreement.fayda_sub, 'fayda-pairwise-sub-12345')
+            self.assertEqual(len(agreement.fayda_claims_hash), 64)
+            self.assertTrue(FaydaVerificationSession.objects.get(state=state).consumed)
+
+            # 5. Public verify endpoint confirms Fayda OIDC without exposing fayda_sub
+            verify_res = self.client.get(f'/api/verify/{agreement.verification_code}/')
+            self.assertEqual(verify_res.status_code, 200)
+            self.assertEqual(verify_res.data['national_id_method'], 'fayda_oidc')
+            self.assertTrue(verify_res.data['national_id_verified'])
+            self.assertNotIn('fayda_sub', verify_res.data)
+
+            # 6. Reusing consumed fayda_state must fail
+            payload_2 = base_agreement_payload(self.template.id)
+            payload_2.pop('national_id', None)
+            payload_2['fayda_state'] = state
+            sub_res_2 = self.client.post(AGREEMENT_URL, payload_2, format='multipart')
+            self.assertEqual(sub_res_2.status_code, 400)
+
+    def test_callback_rejects_invalid_state(self):
+        res = self.client.get('/api/fayda/callback/', {'code': 'abc', 'state': 'does-not-exist'})
+        self.assertEqual(res.status_code, 302)
+        self.assertIn('fayda_error=invalid_state', res['Location'])

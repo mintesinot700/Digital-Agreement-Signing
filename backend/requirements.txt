@@ -30,3 +30,4 @@ reportlab==4.4.2
 pypdf==5.4.0
 django-storages==1.14.6
 boto3==1.38.23
+cryptography==44.0.2
