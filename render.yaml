@@ -39,12 +39,12 @@ services:
       - key: WEB_CONCURRENCY
         value: "3"
       # First-run admin for a fresh database (see seed_default_admin).
-      # The free-plan service runs on in-container sqlite, which resets on
-      # every deploy — this guarantees someone can always log in.
+      # When DEBUG=False, seed_default_admin refuses the built-in default
+      # password unless ADMIN_PASSWORD is set here.
       - key: ADMIN_USERNAME
         value: "admin"
       - key: ADMIN_PASSWORD
-        sync: false  # blueprint deploys prompt for it; CHANGE the default
+        sync: false  # blueprint deploys prompt for it; required when DEBUG=False
 
 databases:
   - name: das-db
@@ -53,10 +53,10 @@ databases:
     user: das_app
 
 # NOTE: on the free plan uploaded files (photos/signatures) are stored on an
-# ephemeral disk and reset on deploy/restart. Upgrade the service to `starter`
-# and add a disk to persist them:
-#
-#    disk:
-#      name: media
-#      mountPath: /app/backend/media
-#      sizeGB: 1
+# ephemeral disk and reset on deploy/restart. Either:
+#   1. Upgrade the service to `starter` and add a persistent disk:
+#        disk:
+#          name: media
+#          mountPath: /app/backend/media
+#          sizeGB: 1
+#   2. Or set USE_S3=True with AWS_* env vars to store uploads on S3 / Cloudflare R2.

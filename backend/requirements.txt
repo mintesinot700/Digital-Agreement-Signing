@@ -27,3 +27,5 @@ tzdata==2025.2
 gunicorn==23.0.0
 whitenoise==6.9.0
 reportlab==4.4.2
+django-storages==1.14.6
+boto3==1.38.23
