@@ -85,8 +85,8 @@ class AgreementSerializer(serializers.ModelSerializer):
         cleaned = (value or '').strip()
         if not cleaned:
             return ''
-        if not re.fullmatch(r'^\d{12}$', cleaned):
-            raise serializers.ValidationError('National ID (Fayda FIN) must be exactly 12 digits.')
+        if not re.fullmatch(r'^\d{16}$', cleaned):
+            raise serializers.ValidationError('National ID (Fayda FAN/FCN) must be exactly 16 digits.')
         return cleaned
 
     def validate(self, attrs):

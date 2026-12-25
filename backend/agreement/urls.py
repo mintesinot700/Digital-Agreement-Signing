@@ -30,7 +30,7 @@ urlpatterns = [
     path('agreement/<int:pk>/pdf/', AgreementPDFDownloadView.as_view(), name="agreement-pdf"),
     path('my-agreements/', MyAgreementsListView.as_view(), name="my-agreements"),
 
-    # National ID (Fayda FIN) OTP verification
+    # National ID (Fayda FAN/FCN) OTP verification
     path('national-id/send-otp/', NationalIDSendOTPView.as_view(), name="national-id-send-otp"),
     path('national-id/verify-otp/', NationalIDVerifyOTPView.as_view(), name="national-id-verify-otp"),
 

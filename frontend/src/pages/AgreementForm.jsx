@@ -259,8 +259,8 @@ const AgreementForm = () => {
     if (!form.email_account || !emailRegex.test(form.email_account))
       newErrors.email_account = 'Valid email address required.';
     if (!(faydaVerified && faydaState)) {
-      if (!/^\d{12}$/.test(form.national_id))
-        newErrors.national_id = 'National ID (Fayda FIN) must be exactly 12 digits.';
+      if (!/^\d{16}$/.test(form.national_id))
+        newErrors.national_id = 'National ID (Fayda FAN/FCN) must be exactly 16 digits.';
       else if (!otpVerified)
         newErrors.national_id = 'Please verify your National ID via OTP before submitting.';
     }
@@ -279,7 +279,7 @@ const AgreementForm = () => {
         setProfilePreview(file ? URL.createObjectURL(file) : null);
       }
     } else if (name === 'national_id') {
-      const digitsOnly = value.replace(/\D/g, '').slice(0, 12);
+      const digitsOnly = value.replace(/\D/g, '').slice(0, 16);
       setForm((prev) => ({ ...prev, national_id: digitsOnly }));
       setOtpVerified(false);
       setOtpSent(false);
@@ -296,8 +296,8 @@ const AgreementForm = () => {
     setOtpError('');
     setOtpMessage('');
     setDemoOtp('');
-    if (!/^\d{12}$/.test(form.national_id)) {
-      setOtpError('Enter a valid 12-digit Fayda FIN first.');
+    if (!/^\d{16}$/.test(form.national_id)) {
+      setOtpError('Enter a valid 16-digit Fayda FAN/FCN first.');
       return;
     }
     setOtpSending(true);
@@ -781,8 +781,8 @@ const AgreementForm = () => {
                   <span className="error-message" id="email_account_backend_error">{backendErrors.email_account.join(', ')}</span>
                 )}
               </div>
-              {/* National ID (Fayda FIN) Verification Section */}
-              <h3 className="section-title"><FaShieldAlt className="section-icon" /> National ID Verification (Fayda FIN)</h3>
+              {/* National ID (Fayda FAN/FCN) Verification Section */}
+              <h3 className="section-title"><FaShieldAlt className="section-icon" /> National ID Verification (Fayda FAN/FCN)</h3>
               <div className={`form-row ${errors.national_id ? 'has-error' : ''}`}>
                 {faydaEnabled && (
                   <div style={{ marginBottom: '12px' }}>
@@ -835,7 +835,7 @@ const AgreementForm = () => {
                 {!faydaVerified && (
                   <>
                     <label htmlFor="national_id">
-                      {faydaEnabled ? 'Or verify with 12-Digit Fayda FIN (OTP fallback):' : '12-Digit Fayda FIN:'}
+                      {faydaEnabled ? 'Or verify with 16-Digit Fayda FAN/FCN (OTP fallback):' : '16-Digit Fayda FAN/FCN:'}
                     </label>
                     <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                       <input
@@ -843,8 +843,8 @@ const AgreementForm = () => {
                         id="national_id"
                         name="national_id"
                         inputMode="numeric"
-                        maxLength={12}
-                        placeholder="e.g. 123456789012"
+                        maxLength={16}
+                        placeholder="e.g. 1234567890123456"
                         value={form.national_id}
                         onChange={handleChange}
                         required={!faydaEnabled}
@@ -855,7 +855,7 @@ const AgreementForm = () => {
                         type="button"
                         className="btn-secondary"
                         onClick={handleSendOtp}
-                        disabled={otpSending || form.national_id.length !== 12}
+                        disabled={otpSending || form.national_id.length !== 16}
                         style={{ whiteSpace: 'nowrap', padding: '10px 14px' }}
                       >
                         {otpSending ? 'Sending…' : otpSent ? 'Resend OTP' : 'Send OTP'}

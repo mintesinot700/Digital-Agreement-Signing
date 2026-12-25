@@ -257,7 +257,7 @@ def generate_agreement_pdf(agreement, verification_url=None) -> bytes:
         method_label = (
             'VeriFayda 2.0 (OIDC / eSignet)'
             if agreement.national_id_method == 'fayda_oidc'
-            else 'National ID (Fayda FIN) OTP'
+            else 'National ID (Fayda FAN/FCN) OTP'
         )
         cert_rows.append(('Identity Check', Paragraph(method_label, value_style)))
     if agreement.fayda_claims_hash:

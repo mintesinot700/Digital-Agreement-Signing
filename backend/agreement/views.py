@@ -29,7 +29,7 @@ from .pdf_service import generate_agreement_pdf
 from .signals import audit_actor, log_action
 from .serializers import AgreementSerializer, Pdf_agreementSerializer, AuditLogSerializer
 
-FAYDA_FIN_RE = re.compile(r'^\d{12}$')
+FAYDA_FAN_RE = re.compile(r'^\d{16}$')
 OTP_RE = re.compile(r'^\d{6}$')
 OTP_TTL_SECONDS = 600  # 10 minutes
 OTP_MAX_ATTEMPTS = 5
@@ -101,7 +101,7 @@ class AgreementCreateView(CreateAPIView):
 
         if not national_id:
             raise ValidationError({
-                'national_id': 'Please verify your National ID via VeriFayda or enter your 12-digit Fayda FIN and verify via OTP.'
+                'national_id': 'Please verify your National ID via VeriFayda or enter your 16-digit Fayda FAN/FCN and verify via OTP.'
             })
 
         otp_record = (
@@ -117,7 +117,7 @@ class AgreementCreateView(CreateAPIView):
         )
         if not otp_record:
             raise ValidationError({
-                'national_id': 'Please verify your 12-digit National ID (Fayda FIN) via OTP before submitting.'
+                'national_id': 'Please verify your 16-digit National ID (Fayda FAN/FCN) via OTP before submitting.'
             })
 
         with audit_actor(self.request.user):
@@ -295,8 +295,8 @@ class AgreementVerifyView(APIView):
         ]
 
         masked_nid = ''
-        if agreement.national_id and len(agreement.national_id) == 12:
-            masked_nid = f'••••••••{agreement.national_id[-4:]}'
+        if agreement.national_id and len(agreement.national_id) >= 4:
+            masked_nid = f'{"•" * (len(agreement.national_id) - 4)}{agreement.national_id[-4:]}'
 
         return Response({
             'valid': True,
@@ -316,7 +316,7 @@ class AgreementVerifyView(APIView):
 
 class NationalIDSendOTPView(APIView):
     """POST /api/national-id/send-otp/ — generate and send a 6-digit OTP for a
-    12-digit Ethiopian National ID (Fayda FIN).
+    16-digit Ethiopian National ID (Fayda FAN/FCN).
 
     Currently delivers via the configured Django email backend (pluggable for
     SMS or live Fayda eKYC later). Returns `demo_otp` only when running in demo
@@ -326,9 +326,9 @@ class NationalIDSendOTPView(APIView):
 
     def post(self, request):
         national_id = str(request.data.get('national_id') or '').strip()
-        if not FAYDA_FIN_RE.match(national_id):
+        if not FAYDA_FAN_RE.match(national_id):
             return Response(
-                {'national_id': 'National ID (Fayda FIN) must be exactly 12 digits.'},
+                {'national_id': 'National ID (Fayda FAN/FCN) must be exactly 16 digits.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -350,7 +350,7 @@ class NationalIDSendOTPView(APIView):
                     subject='Your National ID verification code — SignFlow',
                     message=(
                         f'Your 6-digit verification code for National ID '
-                        f'••••••••{national_id[-4:]} is:\n\n'
+                        f'••••••••••••{national_id[-4:]} is:\n\n'
                         f'    {code}\n\n'
                         f'This code expires in 10 minutes. Do not share it with anyone.'
                     ),
@@ -373,8 +373,8 @@ class NationalIDSendOTPView(APIView):
 
 
 class NationalIDVerifyOTPView(APIView):
-    """POST /api/national-id/verify-otp/ — verify a 6-digit OTP for a 12-digit
-    Ethiopian National ID (Fayda FIN)."""
+    """POST /api/national-id/verify-otp/ — verify a 6-digit OTP for a 16-digit
+    Ethiopian National ID (Fayda FAN/FCN)."""
 
     permission_classes = [IsAuthenticated]
 
@@ -382,9 +382,9 @@ class NationalIDVerifyOTPView(APIView):
         national_id = str(request.data.get('national_id') or '').strip()
         otp_code = str(request.data.get('otp') or '').strip()
 
-        if not FAYDA_FIN_RE.match(national_id):
+        if not FAYDA_FAN_RE.match(national_id):
             return Response(
-                {'national_id': 'National ID (Fayda FIN) must be exactly 12 digits.'},
+                {'national_id': 'National ID (Fayda FAN/FCN) must be exactly 16 digits.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         if not OTP_RE.match(otp_code):
@@ -535,7 +535,7 @@ class FaydaAuthorizeView(APIView):
                 {
                     'detail': (
                         'VeriFayda 2.0 OIDC is not enabled on this server yet. '
-                        'Please use the 12-digit FIN OTP fallback or configure Fayda Relying Party credentials.'
+                        'Please use the 16-digit FAN/FCN OTP fallback or configure Fayda Relying Party credentials.'
                     )
                 },
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,

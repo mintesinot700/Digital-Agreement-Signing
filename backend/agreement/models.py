@@ -236,19 +236,19 @@ class Agreement(models.Model):
         default='',
     )
 
-# Ethiopian National ID (Fayda FIN — 12 digits, verified via OTP)
+# Ethiopian National ID (Fayda FAN/FCN — 16 digits, verified via OTP or VeriFayda OIDC)
     national_id = models.CharField(
-        max_length=12,
+        max_length=16,
         blank=True,
         default='',
         db_index=True,
         validators=[
             RegexValidator(
-                regex=r'^\d{12}$',
-                message='National ID (Fayda FIN) must be exactly 12 digits.',
+                regex=r'^\d{16}$',
+                message='National ID (Fayda FAN/FCN) must be exactly 16 digits.',
             )
         ],
-        help_text='12-digit Ethiopian National ID (Fayda FIN).',
+        help_text='16-digit Ethiopian National ID (Fayda FAN/FCN).',
     )
     national_id_verified = models.BooleanField(
         default=False,
@@ -475,14 +475,14 @@ class AuditLog(models.Model):
 
 
 class NationalIDOTP(models.Model):
-    """Stores hashed 6-digit OTP challenges for verifying a 12-digit Fayda FIN."""
+    """Stores hashed 6-digit OTP challenges for verifying a 16-digit Fayda FAN/FCN."""
 
     user = models.ForeignKey(
         UserAccounts,
         on_delete=models.CASCADE,
         related_name='national_id_otps',
     )
-    national_id = models.CharField(max_length=12, db_index=True)
+    national_id = models.CharField(max_length=16, db_index=True)
     email = models.EmailField(max_length=200, blank=True, default='')
     otp_hash = models.CharField(max_length=64)
     created_at = models.DateTimeField(auto_now_add=True)

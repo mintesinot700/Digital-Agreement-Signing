@@ -24,7 +24,7 @@ AGREEMENT_LIST_URL = '/api/agreement_list/'
 AUDIT_LOG_URL = '/api/audit-log/'
 SEND_OTP_URL = '/api/national-id/send-otp/'
 VERIFY_OTP_URL = '/api/national-id/verify-otp/'
-TEST_NATIONAL_ID = '123456789012'
+TEST_NATIONAL_ID = '1234567890123456'
 
 PNG_1X1 = None
 SMALL_PDF = None

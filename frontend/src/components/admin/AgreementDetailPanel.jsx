@@ -38,7 +38,7 @@ const AgreementDetailPanel = ({ agreement, loading, error, onDownloadPdf, onBack
                             <span>{agreement.grand_father_name || 'N/A'}</span>
                         </div>
                         <div className="info-group">
-                            <strong>National ID (Fayda FIN)</strong>
+                            <strong>National ID (Fayda FAN/FCN)</strong>
                             <span>
                                 {agreement.national_id
                                     ? `${agreement.national_id} ${agreement.national_id_verified ? '✓ Verified' : '(Unverified)'}`
