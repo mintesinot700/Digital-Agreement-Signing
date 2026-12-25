@@ -2,12 +2,13 @@ import React, { useState, useRef, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   FaFileSignature, FaSignOutAlt, FaFileContract, FaIdCard, FaMapMarkerAlt,
-  FaAddressBook, FaShieldAlt, FaPenNib, FaCheckCircle, FaSyncAlt, FaDownload,
+  FaAddressBook, FaShieldAlt, FaPenNib, FaCheckCircle, FaSyncAlt, FaDownload, FaCamera,
 } from 'react-icons/fa';
 import api, { downloadAuthedFile } from '../api';
 import { ACCESS_TOKEN, API_ENDPOINTS } from '../constants';
 import '../styles/AgreementForm.css';
 import PdfViewer from '../components/PdfViewer';
+import CameraCapture from '../components/CameraCapture';
 
 const initialState = {
   profile_photo: null,
@@ -35,6 +36,7 @@ const AgreementForm = () => {
   const [backendErrors, setBackendErrors] = useState(null);
   const [profilePreview, setProfilePreview] = useState(null);
   const [idPreview, setIdPreview] = useState(null);
+  const [isCameraOpen, setIsCameraOpen] = useState(false);
   const navigate = useNavigate();
   const profileInputRef = useRef();
   const idInputRef = useRef();
@@ -495,16 +497,33 @@ const AgreementForm = () => {
             <div className="header-text-section">
               <div className="main-title">Ashewa Technology</div>
             </div>
-            <div className="photo-upload-box">
-              {profilePreview ? (
-                <img src={profilePreview} alt="Profile Preview" className="profile-preview-img" />
-              ) : (
-                <div className="photo-placeholder-text">Photo Here</div>
-              )}
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}>
+              <div
+                className="photo-upload-box"
+                role="button"
+                tabIndex={0}
+                onClick={() => setIsCameraOpen(true)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setIsCameraOpen(true);
+                  }
+                }}
+                style={{ cursor: 'pointer' }}
+                aria-label={profilePreview ? 'Retake profile photo with camera' : 'Take profile photo with camera'}
+              >
+                {profilePreview ? (
+                  <img src={profilePreview} alt="Profile Preview" className="profile-preview-img" />
+                ) : (
+                  <div className="photo-placeholder-text" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
+                    <FaCamera size={20} />
+                    <span>Take Photo</span>
+                  </div>
+                )}
+              </div>
               <input
                 ref={profileInputRef}
                 type="file"
-                required
                 name="profile_photo"
                 id="profile_photo"
                 accept="image/jpeg,image/jpg,image/png,image/gif"
@@ -513,7 +532,32 @@ const AgreementForm = () => {
                 aria-invalid={!!errors.profile_photo}
                 aria-describedby="profile_photo_error"
               />
-              <label htmlFor="profile_photo" className="upload-photo-label" tabIndex="0" role="button"></label>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', fontSize: '0.78rem' }}>
+                <button
+                  type="button"
+                  onClick={() => setIsCameraOpen(true)}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: '#1e40af',
+                    cursor: 'pointer',
+                    padding: 0,
+                    fontWeight: 600,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                  }}
+                >
+                  <FaCamera /> {profilePreview ? 'Retake' : 'Camera'}
+                </button>
+                <span style={{ color: '#94a3b8' }}>|</span>
+                <label
+                  htmlFor="profile_photo"
+                  style={{ color: '#64748b', cursor: 'pointer', textDecoration: 'underline', margin: 0 }}
+                >
+                  Upload
+                </label>
+              </div>
               {errors.profile_photo && <span className="error-message" id="profile_photo_error">{errors.profile_photo}</span>}
               {backendErrors?.profile_photo && (
                 <span className="error-message" id="profile_photo_backend_error">{backendErrors.profile_photo.join(', ')}</span>
@@ -941,6 +985,20 @@ const AgreementForm = () => {
               <PdfViewer pdfUrl={currentPdfUrl} />
             </div>
           </div>
+        )}
+
+        {/* Live Camera Capture Modal */}
+        {isCameraOpen && (
+          <CameraCapture
+            title="Take Profile Photo"
+            onClose={() => setIsCameraOpen(false)}
+            onCapture={(file, previewUrl) => {
+              setForm((prev) => ({ ...prev, profile_photo: file }));
+              setProfilePreview(previewUrl);
+              setErrors((prev) => ({ ...prev, profile_photo: undefined }));
+              setIsCameraOpen(false);
+            }}
+          />
         )}
       </div>
     </>
