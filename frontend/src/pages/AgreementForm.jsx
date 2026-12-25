@@ -11,6 +11,7 @@ import PdfViewer from '../components/PdfViewer';
 
 const initialState = {
   profile_photo: null,
+  photo_of_userID: null,
   nationality: '',
   signature: null,
   national_id: '',
@@ -33,17 +34,11 @@ const AgreementForm = () => {
   const [success, setSuccess] = useState(false);
   const [backendErrors, setBackendErrors] = useState(null);
   const [profilePreview, setProfilePreview] = useState(null);
+  const [idPreview, setIdPreview] = useState(null);
   const navigate = useNavigate();
   const profileInputRef = useRef();
+  const idInputRef = useRef();
   const signatureCanvasRef = useRef(null);
-  const [otpCode, setOtpCode] = useState('');
-  const [otpSent, setOtpSent] = useState(false);
-  const [otpSending, setOtpSending] = useState(false);
-  const [otpVerifying, setOtpVerifying] = useState(false);
-  const [otpVerified, setOtpVerified] = useState(false);
-  const [otpMessage, setOtpMessage] = useState('');
-  const [otpError, setOtpError] = useState('');
-  const [demoOtp, setDemoOtp] = useState('');
   const [faydaEnabled, setFaydaEnabled] = useState(false);
   const [faydaStarting, setFaydaStarting] = useState(false);
   const [faydaState, setFaydaState] = useState('');
@@ -261,8 +256,12 @@ const AgreementForm = () => {
     if (!(faydaVerified && faydaState)) {
       if (!/^\d{16}$/.test(form.national_id))
         newErrors.national_id = 'National ID (Fayda FAN/FCN) must be exactly 16 digits.';
-      else if (!otpVerified)
-        newErrors.national_id = 'Please verify your National ID via OTP before submitting.';
+      if (!form.photo_of_userID)
+        newErrors.photo_of_userID = 'User ID card photo is required.';
+      else if (!['image/jpeg', 'image/jpg', 'image/png', 'image/gif'].includes(form.photo_of_userID.type))
+        newErrors.photo_of_userID = 'ID photo must be JPG, PNG, or GIF.';
+      else if (form.photo_of_userID.size > MAX_IMAGE_SIZE)
+        newErrors.photo_of_userID = 'ID photo must be less than 5MB.';
     }
     if (!form.gender || !['M', 'F'].includes(form.gender))
       newErrors.gender = 'Please select a valid gender (Male or Female).';
@@ -277,79 +276,14 @@ const AgreementForm = () => {
       setForm((prev) => ({ ...prev, [name]: file }));
       if (name === 'profile_photo') {
         setProfilePreview(file ? URL.createObjectURL(file) : null);
+      } else if (name === 'photo_of_userID') {
+        setIdPreview(file ? URL.createObjectURL(file) : null);
       }
     } else if (name === 'national_id') {
       const digitsOnly = value.replace(/\D/g, '').slice(0, 16);
       setForm((prev) => ({ ...prev, national_id: digitsOnly }));
-      setOtpVerified(false);
-      setOtpSent(false);
-      setOtpCode('');
-      setOtpMessage('');
-      setOtpError('');
-      setDemoOtp('');
     } else {
       setForm((prev) => ({ ...prev, [name]: value }));
-    }
-  };
-
-  const handleSendOtp = async () => {
-    setOtpError('');
-    setOtpMessage('');
-    setDemoOtp('');
-    if (!/^\d{16}$/.test(form.national_id)) {
-      setOtpError('Enter a valid 16-digit Fayda FAN/FCN first.');
-      return;
-    }
-    setOtpSending(true);
-    try {
-      const res = await api.post(API_ENDPOINTS.SEND_NATIONAL_ID_OTP, {
-        national_id: form.national_id,
-        email: form.email_account || '',
-      });
-      setOtpSent(true);
-      setOtpVerified(false);
-      setOtpMessage(res.data?.message || 'OTP sent.');
-      if (res.data?.demo_otp) {
-        setDemoOtp(res.data.demo_otp);
-      }
-    } catch (err) {
-      setOtpError(
-        err.response?.data?.national_id ||
-        err.response?.data?.detail ||
-        'Could not send OTP. Please try again.'
-      );
-    } finally {
-      setOtpSending(false);
-    }
-  };
-
-  const handleVerifyOtp = async () => {
-    setOtpError('');
-    setOtpMessage('');
-    if (!/^\d{6}$/.test(otpCode)) {
-      setOtpError('Enter the 6-digit OTP code.');
-      return;
-    }
-    setOtpVerifying(true);
-    try {
-      const res = await api.post(API_ENDPOINTS.VERIFY_NATIONAL_ID_OTP, {
-        national_id: form.national_id,
-        otp: otpCode,
-      });
-      if (res.data?.verified) {
-        setOtpVerified(true);
-        setOtpMessage('National ID verified successfully.');
-        setDemoOtp('');
-        setErrors((prev) => ({ ...prev, national_id: undefined }));
-      }
-    } catch (err) {
-      setOtpError(
-        err.response?.data?.otp ||
-        err.response?.data?.detail ||
-        'Invalid OTP code. Please try again.'
-      );
-    } finally {
-      setOtpVerifying(false);
     }
   };
 
@@ -389,13 +323,9 @@ const AgreementForm = () => {
 
   const resetFileInputs = () => {
     if (profileInputRef.current) profileInputRef.current.value = '';
+    if (idInputRef.current) idInputRef.current.value = '';
     setProfilePreview(null);
-    setOtpCode('');
-    setOtpSent(false);
-    setOtpVerified(false);
-    setOtpMessage('');
-    setOtpError('');
-    setDemoOtp('');
+    setIdPreview(null);
     setFaydaState('');
     setFaydaVerified(false);
     setFaydaClaims(null);
@@ -781,8 +711,8 @@ const AgreementForm = () => {
                   <span className="error-message" id="email_account_backend_error">{backendErrors.email_account.join(', ')}</span>
                 )}
               </div>
-              {/* National ID (Fayda FAN/FCN) Verification Section */}
-              <h3 className="section-title"><FaShieldAlt className="section-icon" /> National ID Verification (Fayda FAN/FCN)</h3>
+              {/* National ID (Fayda FAN/FCN) & User ID Photo Section */}
+              <h3 className="section-title"><FaShieldAlt className="section-icon" /> National ID (Fayda FAN/FCN) &amp; ID Card</h3>
               <div className={`form-row ${errors.national_id ? 'has-error' : ''}`}>
                 {faydaEnabled && (
                   <div style={{ marginBottom: '12px' }}>
@@ -832,107 +762,19 @@ const AgreementForm = () => {
                   </span>
                 )}
 
-                {!faydaVerified && (
-                  <>
-                    <label htmlFor="national_id">
-                      {faydaEnabled ? 'Or verify with 16-Digit Fayda FAN/FCN (OTP fallback):' : '16-Digit Fayda FAN/FCN:'}
-                    </label>
-                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                      <input
-                        type="text"
-                        id="national_id"
-                        name="national_id"
-                        inputMode="numeric"
-                        maxLength={16}
-                        placeholder="e.g. 1234567890123456"
-                        value={form.national_id}
-                        onChange={handleChange}
-                        required={!faydaEnabled}
-                        style={{ flex: '1 1 180px' }}
-                        aria-invalid={!!errors.national_id}
-                      />
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        onClick={handleSendOtp}
-                        disabled={otpSending || form.national_id.length !== 16}
-                        style={{ whiteSpace: 'nowrap', padding: '10px 14px' }}
-                      >
-                        {otpSending ? 'Sending…' : otpSent ? 'Resend OTP' : 'Send OTP'}
-                      </button>
-                    </div>
-                    {!faydaEnabled && (
-                      <span style={{ display: 'block', marginTop: '6px', fontSize: '0.82rem', color: '#64748b' }}>
-                        Live Fayda SMS OTP (eSignet / VeriFayda 2.0) activates automatically once NIDP Relying Party credentials are configured.
-                      </span>
-                    )}
-                  </>
-                )}
-
-                {demoOtp && !faydaVerified && (
-                  <div
-                    style={{
-                      marginTop: '6px',
-                      padding: '8px 10px',
-                      borderRadius: '6px',
-                      background: '#eef2ff',
-                      border: '1px solid #c7d2fe',
-                      color: '#1e3a8a',
-                      fontSize: '0.85rem',
-                    }}
-                  >
-                    Demo OTP code (no SMTP/SMS configured): <strong>{demoOtp}</strong>
-                  </div>
-                )}
-
-                {otpSent && !otpVerified && !faydaVerified && (
-                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginTop: '8px', flexWrap: 'wrap' }}>
-                    <input
-                      type="text"
-                      id="national_id_otp"
-                      inputMode="numeric"
-                      maxLength={6}
-                      placeholder="Enter 6-digit OTP"
-                      value={otpCode}
-                      onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      style={{ flex: '1 1 150px' }}
-                    />
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      onClick={handleVerifyOtp}
-                      disabled={otpVerifying || otpCode.length !== 6}
-                      style={{ whiteSpace: 'nowrap', padding: '10px 14px' }}
-                    >
-                      {otpVerifying ? 'Verifying…' : 'Verify OTP'}
-                    </button>
-                  </div>
-                )}
-
-                {otpVerified && !faydaVerified && (
-                  <div
-                    style={{
-                      marginTop: '8px',
-                      color: '#15803d',
-                      fontWeight: 600,
-                      fontSize: '0.9rem',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                    }}
-                  >
-                    <FaCheckCircle /> National ID verified via OTP
-                  </div>
-                )}
-
-                {otpMessage && !otpVerified && !otpError && !faydaVerified && (
-                  <span style={{ display: 'block', marginTop: '6px', fontSize: '0.85rem', color: '#475569' }}>
-                    {otpMessage}
-                  </span>
-                )}
-                {otpError && !faydaVerified && (
-                  <span className="error-message" role="alert">{otpError}</span>
-                )}
+                <label htmlFor="national_id">16-Digit Fayda FAN/FCN:</label>
+                <input
+                  type="text"
+                  id="national_id"
+                  name="national_id"
+                  inputMode="numeric"
+                  maxLength={16}
+                  placeholder="e.g. 1234567890123456"
+                  value={form.national_id}
+                  onChange={handleChange}
+                  required={!faydaVerified}
+                  aria-invalid={!!errors.national_id}
+                />
                 {errors.national_id && (
                   <span className="error-message" id="national_id_error">{errors.national_id}</span>
                 )}
@@ -941,6 +783,46 @@ const AgreementForm = () => {
                     {Array.isArray(backendErrors.national_id)
                       ? backendErrors.national_id.join(', ')
                       : String(backendErrors.national_id)}
+                  </span>
+                )}
+              </div>
+
+              <div className={`form-row ${errors.photo_of_userID ? 'has-error' : ''}`}>
+                <label htmlFor="photo_of_userID">User ID Card Photo:</label>
+                <input
+                  ref={idInputRef}
+                  type="file"
+                  name="photo_of_userID"
+                  id="photo_of_userID"
+                  accept="image/jpeg,image/jpg,image/png,image/gif"
+                  onChange={handleChange}
+                  required={!faydaVerified}
+                  aria-invalid={!!errors.photo_of_userID}
+                  aria-describedby="photo_of_userID_error"
+                />
+                {idPreview && (
+                  <div style={{ marginTop: '8px' }}>
+                    <img
+                      src={idPreview}
+                      alt="User ID preview"
+                      style={{
+                        maxWidth: '240px',
+                        maxHeight: '150px',
+                        borderRadius: '8px',
+                        border: '1px solid #cbd5e1',
+                        objectFit: 'cover',
+                      }}
+                    />
+                  </div>
+                )}
+                {errors.photo_of_userID && (
+                  <span className="error-message" id="photo_of_userID_error">{errors.photo_of_userID}</span>
+                )}
+                {backendErrors?.photo_of_userID && (
+                  <span className="error-message" id="photo_of_userID_backend_error">
+                    {Array.isArray(backendErrors.photo_of_userID)
+                      ? backendErrors.photo_of_userID.join(', ')
+                      : String(backendErrors.photo_of_userID)}
                   </span>
                 )}
               </div>

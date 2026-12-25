@@ -41,7 +41,7 @@ const AgreementDetailPanel = ({ agreement, loading, error, onDownloadPdf, onBack
                             <strong>National ID (Fayda FAN/FCN)</strong>
                             <span>
                                 {agreement.national_id
-                                    ? `${agreement.national_id} ${agreement.national_id_verified ? '✓ Verified' : '(Unverified)'}`
+                                    ? `${agreement.national_id}${agreement.national_id_verified ? ' ✓ Verified' : ''}`
                                     : 'N/A'}
                             </span>
                         </div>
@@ -129,6 +129,15 @@ const AgreementDetailPanel = ({ agreement, loading, error, onDownloadPdf, onBack
                             src={getImageUrl(agreement.profile_photo)}
                             alt="User profile"
                             fallbackText="No profile photo available"
+                            style={{ maxWidth: '100%', maxHeight: '200px' }}
+                        />
+                    </div>
+                    <div><strong>ID Card Photo</strong></div>
+                    <div className="signature-box">
+                        <AuthenticatedImage
+                            src={getImageUrl(agreement.photo_of_userID)}
+                            alt="User ID card"
+                            fallbackText="No ID photo uploaded"
                             style={{ maxWidth: '100%', maxHeight: '200px' }}
                         />
                     </div>

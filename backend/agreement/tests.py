@@ -619,13 +619,16 @@ class NationalIDOTPAPITest(AgreementTestBase):
         res2 = self.client.post(SEND_OTP_URL, {'national_id': '1234567890ab'}, format='json')
         self.assertEqual(res2.status_code, 400)
 
-    def test_submit_without_otp_verification_rejected(self):
+    def test_submit_without_otp_allowed_with_manual_fan(self):
         self.client.force_authenticate(user=self.user)
         res = self.client.post(
             AGREEMENT_URL, base_agreement_payload(self.template.id), format='multipart'
         )
-        self.assertEqual(res.status_code, 400)
-        self.assertIn('national_id', res.data)
+        self.assertEqual(res.status_code, 201)
+        agreement = Agreement.objects.get(pk=res.data['id'])
+        self.assertEqual(agreement.national_id, TEST_NATIONAL_ID)
+        self.assertFalse(agreement.national_id_verified)
+        self.assertEqual(agreement.national_id_method, 'manual')
 
     def test_send_verify_otp_and_single_use_on_submit(self):
         import os
@@ -668,13 +671,17 @@ class NationalIDOTPAPITest(AgreementTestBase):
         agreement = Agreement.objects.get(pk=sub_res.data['id'])
         self.assertEqual(agreement.national_id, TEST_NATIONAL_ID)
         self.assertTrue(agreement.national_id_verified)
+        self.assertEqual(agreement.national_id_method, 'otp')
         self.assertTrue(NationalIDOTP.objects.first().consumed)
 
-        # Second submission reusing same OTP must fail
+        # Second submission does not reuse consumed OTP (saved as manual/unverified)
         sub_res_2 = self.client.post(
             AGREEMENT_URL, base_agreement_payload(self.template.id), format='multipart'
         )
-        self.assertEqual(sub_res_2.status_code, 400)
+        self.assertEqual(sub_res_2.status_code, 201)
+        agreement_2 = Agreement.objects.get(pk=sub_res_2.data['id'])
+        self.assertFalse(agreement_2.national_id_verified)
+        self.assertEqual(agreement_2.national_id_method, 'manual')
 
 
 class FaydaOIDCTests(AgreementTestBase):

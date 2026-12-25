@@ -158,7 +158,7 @@ def generate_agreement_pdf(agreement, verification_url=None) -> bytes:
     if agreement.national_id_method == 'fayda_oidc' and agreement.national_id_verified:
         national_id_display = 'Verified via VeriFayda 2.0 (OIDC / eSignet)'
     elif agreement.national_id:
-        suffix = ' (Verified via OTP)' if agreement.national_id_verified else ' (Unverified)'
+        suffix = ' (Verified via OTP)' if agreement.national_id_verified else ''
         national_id_display = f'{agreement.national_id}{suffix}'
 
     rows = [
@@ -166,7 +166,7 @@ def generate_agreement_pdf(agreement, verification_url=None) -> bytes:
         ('Full name', agreement.your_name),
         ("Father's name", agreement.father_name),
         ("Grand father's name", agreement.grand_father_name),
-        ('National ID (Fayda)', national_id_display),
+        ('National ID (FAN/FCN)', national_id_display),
         ('Gender', gender_display),
         ('Address', agreement.address),
         ('City', agreement.city),
@@ -193,21 +193,24 @@ def generate_agreement_pdf(agreement, verification_url=None) -> bytes:
     story.append(detail_table)
     story.append(Spacer(1, 0.5 * cm))
 
-    # --- Signature & Profile Photo side by side ---
-    profile_img = _load_image_flowable(agreement, 'profile_photo', width=6.0 * cm, height=2.6 * cm)
-    sig_img = _load_image_flowable(agreement, 'signature', width=6.0 * cm, height=2.6 * cm)
+    # --- Signature, Profile Photo & ID Photo side by side ---
+    sig_img = _load_image_flowable(agreement, 'signature', width=4.8 * cm, height=2.6 * cm)
+    profile_img = _load_image_flowable(agreement, 'profile_photo', width=4.8 * cm, height=2.6 * cm)
+    id_img = _load_image_flowable(agreement, 'photo_of_userID', width=4.8 * cm, height=2.6 * cm)
     media_table = Table(
         [
             [
                 Paragraph('Signature', label_style),
                 Paragraph('Profile Photo', label_style),
+                Paragraph('ID Card Photo', label_style),
             ],
             [
                 sig_img if sig_img else Paragraph('(signature not available)', styles['Italic']),
                 profile_img if profile_img else Paragraph('(not available)', styles['Italic']),
+                id_img if id_img else Paragraph('(not uploaded)', styles['Italic']),
             ],
         ],
-        colWidths=[8.25 * cm, 8.25 * cm],
+        colWidths=[5.5 * cm, 5.5 * cm, 5.5 * cm],
         rowHeights=[0.7 * cm, 3.4 * cm],
     )
     media_table.setStyle(TableStyle([

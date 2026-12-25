@@ -79,58 +79,60 @@ class AgreementCreateView(CreateAPIView):
                 )
                 .first()
             )
-            if not fayda_session:
-                raise ValidationError({
-                    'national_id': 'Your VeriFayda verification session is invalid, expired, or already used.'
-                })
+            if fayda_session:
+                with audit_actor(self.request.user):
+                    serializer.save(
+                        user=self.request.user,
+                        submitted_ip=client_ip,
+                        submitted_user_agent=user_agent,
+                        national_id_verified=True,
+                        national_id_verified_at=fayda_session.verified_at,
+                        national_id_method='fayda_oidc',
+                        fayda_sub=fayda_session.sub,
+                        fayda_claims_hash=fayda_session.claims_hash,
+                    )
+                fayda_session.consumed = True
+                fayda_session.save(update_fields=['consumed'])
+                return
+            raise ValidationError({
+                'national_id': 'Your VeriFayda verification session is invalid, expired, or already used.'
+            })
 
-            with audit_actor(self.request.user):
+        otp_record = None
+        if national_id:
+            otp_record = (
+                NationalIDOTP.objects.filter(
+                    user=self.request.user,
+                    national_id=national_id,
+                    verified_at__isnull=False,
+                    consumed=False,
+                    verified_at__gte=timezone.now() - timedelta(hours=1),
+                )
+                .order_by('-verified_at')
+                .first()
+            )
+
+        with audit_actor(self.request.user):
+            if otp_record:
                 serializer.save(
                     user=self.request.user,
                     submitted_ip=client_ip,
                     submitted_user_agent=user_agent,
                     national_id_verified=True,
-                    national_id_verified_at=fayda_session.verified_at,
-                    national_id_method='fayda_oidc',
-                    fayda_sub=fayda_session.sub,
-                    fayda_claims_hash=fayda_session.claims_hash,
+                    national_id_verified_at=otp_record.verified_at,
+                    national_id_method='otp',
                 )
-            fayda_session.consumed = True
-            fayda_session.save(update_fields=['consumed'])
-            return
-
-        if not national_id:
-            raise ValidationError({
-                'national_id': 'Please verify your National ID via VeriFayda or enter your 16-digit Fayda FAN/FCN and verify via OTP.'
-            })
-
-        otp_record = (
-            NationalIDOTP.objects.filter(
-                user=self.request.user,
-                national_id=national_id,
-                verified_at__isnull=False,
-                consumed=False,
-                verified_at__gte=timezone.now() - timedelta(hours=1),
-            )
-            .order_by('-verified_at')
-            .first()
-        )
-        if not otp_record:
-            raise ValidationError({
-                'national_id': 'Please verify your 16-digit National ID (Fayda FAN/FCN) via OTP before submitting.'
-            })
-
-        with audit_actor(self.request.user):
-            serializer.save(
-                user=self.request.user,
-                submitted_ip=client_ip,
-                submitted_user_agent=user_agent,
-                national_id_verified=True,
-                national_id_verified_at=otp_record.verified_at,
-                national_id_method='otp',
-            )
-        otp_record.consumed = True
-        otp_record.save(update_fields=['consumed'])
+                otp_record.consumed = True
+                otp_record.save(update_fields=['consumed'])
+            else:
+                serializer.save(
+                    user=self.request.user,
+                    submitted_ip=client_ip,
+                    submitted_user_agent=user_agent,
+                    national_id_verified=False,
+                    national_id_verified_at=None,
+                    national_id_method='manual' if national_id else '',
+                )
 
 
 # List of the logged-in user's own agreements
