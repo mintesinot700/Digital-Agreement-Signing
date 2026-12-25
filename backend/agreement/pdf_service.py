@@ -1,30 +1,44 @@
 """
 PDF generation for agreements.
 
-Generates a printable "Agreement Summary" document containing the signer's
-details, the agreement template info, the current status and the captured
-signature image. Uses ReportLab (pure Python, no system dependencies).
+Builds a complete signed agreement PDF bundle:
+1. Pages 1..N: The original agreement template PDF that the signer read.
+2. Agreement Summary page: Signer details, captured signature, and attached
+   identity documents (profile photo + ID photo).
+3. Certificate of Completion page: Verification code, SHA-256 hash, IP,
+   User-Agent, embedded QR code, and audit trail.
+
+Uses ReportLab + pypdf (pure Python, no system dependencies).
 """
 import io
 from datetime import datetime, timezone
+from pathlib import Path
 
+from pypdf import PdfReader, PdfWriter
 from reportlab.graphics.barcode.qr import QrCodeWidget
 from reportlab.graphics.shapes import Drawing
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.units import cm
 from reportlab.lib.colors import HexColor
 from reportlab.lib.enums import TA_CENTER
-from reportlab.platypus import (
-    SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as RLImage, PageBreak
-)
+from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import cm
 from reportlab.lib.utils import ImageReader
+from reportlab.platypus import (
+    Image as RLImage,
+    PageBreak,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
 
 from .models import AuditLog
 
 BRAND_DARK = HexColor('#1a237e')
 BRAND_ACCENT = HexColor('#3949ab')
 LIGHT_ROW = HexColor('#f4f6fb')
+SAMPLE_AGREEMENT_PDF = Path(__file__).resolve().parent / 'files' / 'sample_rental_agreement.pdf'
 
 
 def _qr_drawing(value: str, size: float = 3.2 * cm) -> Drawing:
@@ -39,15 +53,65 @@ def _qr_drawing(value: str, size: float = 3.2 * cm) -> Drawing:
     return drawing
 
 
+def _load_image_flowable(agreement, field_name, width, height):
+    """Build a ReportLab Image flowable from persistent DB/storage bytes."""
+    raw, _ = agreement.get_file_bytes(field_name)
+    if not raw:
+        return None
+    try:
+        return RLImage(
+            io.BytesIO(raw),
+            width=width,
+            height=height,
+            kind='proportional',
+        )
+    except Exception:
+        return None
+
+
+def _get_original_template_pdf_bytes(agreement):
+    """Return bytes of the original agreement template PDF the signer read."""
+    if agreement.pdf_agreement_id and agreement.pdf_agreement:
+        raw = agreement.pdf_agreement.get_pdf_bytes()
+        if raw:
+            return raw
+    if SAMPLE_AGREEMENT_PDF.exists():
+        try:
+            return SAMPLE_AGREEMENT_PDF.read_bytes()
+        except Exception:
+            return None
+    return None
+
+
+def _merge_with_template(template_bytes, summary_bytes) -> bytes:
+    """Prepend original template PDF pages before the generated summary bundle."""
+    if not template_bytes:
+        return summary_bytes
+    try:
+        writer = PdfWriter()
+        template_reader = PdfReader(io.BytesIO(template_bytes))
+        summary_reader = PdfReader(io.BytesIO(summary_bytes))
+        for page in template_reader.pages:
+            writer.add_page(page)
+        for page in summary_reader.pages:
+            writer.add_page(page)
+        out = io.BytesIO()
+        writer.write(out)
+        return out.getvalue()
+    except Exception:
+        # Never fail the download if a template PDF happens to be unreadable.
+        return summary_bytes
+
+
 def generate_agreement_pdf(agreement, verification_url=None) -> bytes:
-    """Return the generated agreement summary PDF (with Certificate of
-    Completion page and embedded QR code) as bytes."""
+    """Return the complete signed agreement PDF (original agreement document +
+    summary/signature/attachments + Certificate of Completion) as bytes."""
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(
         buffer,
         pagesize=A4,
-        topMargin=1.6 * cm,
-        bottomMargin=1.6 * cm,
+        topMargin=1.4 * cm,
+        bottomMargin=1.4 * cm,
         leftMargin=2 * cm,
         rightMargin=2 * cm,
         title=f'Agreement Summary — {agreement.your_name}',
@@ -56,20 +120,21 @@ def generate_agreement_pdf(agreement, verification_url=None) -> bytes:
 
     styles = getSampleStyleSheet()
     title_style = ParagraphStyle(
-        'BrandTitle', parent=styles['Title'], textColor=BRAND_DARK, fontSize=20, spaceAfter=4
+        'BrandTitle', parent=styles['Title'], textColor=BRAND_DARK, fontSize=19, spaceAfter=4
     )
     subtitle_style = ParagraphStyle(
         'BrandSubtitle', parent=styles['Normal'], textColor=BRAND_ACCENT,
-        alignment=TA_CENTER, fontSize=11
+        alignment=TA_CENTER, fontSize=10.5
     )
     section_style = ParagraphStyle(
-        'SectionTitle', parent=styles['Heading2'], textColor=BRAND_DARK, fontSize=12, spaceBefore=8, spaceAfter=6
+        'SectionTitle', parent=styles['Heading2'], textColor=BRAND_DARK,
+        fontSize=11.5, spaceBefore=8, spaceAfter=5
     )
     label_style = ParagraphStyle(
-        'FieldLabel', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=9.5,
+        'FieldLabel', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=9,
         textColor=HexColor('#444444')
     )
-    value_style = ParagraphStyle('FieldValue', parent=styles['Normal'], fontSize=10)
+    value_style = ParagraphStyle('FieldValue', parent=styles['Normal'], fontSize=9.5)
     mono_style = ParagraphStyle('MonoValue', parent=styles['Normal'], fontName='Courier', fontSize=8.5)
     small_style = ParagraphStyle('SmallText', parent=styles['Normal'], fontSize=8.5, textColor=HexColor('#555555'))
     footer = ParagraphStyle(
@@ -79,8 +144,8 @@ def generate_agreement_pdf(agreement, verification_url=None) -> bytes:
 
     story = [
         Paragraph('Digital Agreement Signing', title_style),
-        Paragraph('Official Agreement Summary Document', subtitle_style),
-        Spacer(1, 0.5 * cm),
+        Paragraph('Official Agreement Summary &amp; Attachments', subtitle_style),
+        Spacer(1, 0.4 * cm),
     ]
 
     gender_display = agreement.get_gender_display()
@@ -104,52 +169,76 @@ def generate_agreement_pdf(agreement, verification_url=None) -> bytes:
         ('Status', status_display.upper()),
     ]
 
-    table_data = [[Paragraph(label, label_style), Paragraph(str(value or '—'), value_style)]
-                  for label, value in rows]
-    detail_table = Table(table_data, colWidths=[5.5 * cm, 11 * cm])
+    table_data = [
+        [Paragraph(label, label_style), Paragraph(str(value or '—'), value_style)]
+        for label, value in rows
+    ]
+    detail_table = Table(table_data, colWidths=[5.2 * cm, 11.3 * cm])
     detail_table.setStyle(TableStyle([
         ('BACKGROUND', (0, 0), (0, -1), LIGHT_ROW),
         ('GRID', (0, 0), (-1, -1), 0.4, HexColor('#c5cae9')),
         ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-        ('TOPPADDING', (0, 0), (-1, -1), 6),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
+        ('TOPPADDING', (0, 0), (-1, -1), 5),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
         ('LEFTPADDING', (0, 0), (-1, -1), 8),
     ]))
     story.append(detail_table)
-    story.append(Spacer(1, 1 * cm))
+    story.append(Spacer(1, 0.5 * cm))
 
     # --- Signature block ---
-    story.append(Paragraph('Signature', label_style))
-    story.append(Spacer(1, 0.2 * cm))
-    signature_added = False
-    try:
-        if agreement.signature and agreement.signature.storage.exists(agreement.signature.name):
-            with agreement.signature.open('rb') as sig_file:
-                sig_img = RLImage(ImageReader(sig_file), width=6 * cm, height=2.6 * cm,
-                                  preserveAspectRatio=True, anchor='w')
-            signature_block = Table([[sig_img]], colWidths=[7 * cm], rowHeights=[3 * cm])
-            signature_block.setStyle(TableStyle([
-                ('BOX', (0, 0), (-1, -1), 0.6, HexColor('#9fa8da')),
-                ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-                ('LEFTPADDING', (0, 0), (-1, -1), 8),
-            ]))
-            story.append(signature_block)
-            signature_added = True
-    except Exception:
-        signature_added = False
-
-    if not signature_added:
+    story.append(Paragraph('Signature', section_style))
+    sig_img = _load_image_flowable(agreement, 'signature', width=6 * cm, height=2.6 * cm)
+    if sig_img:
+        signature_block = Table([[sig_img]], colWidths=[7 * cm], rowHeights=[3 * cm])
+        signature_block.setStyle(TableStyle([
+            ('BOX', (0, 0), (-1, -1), 0.6, HexColor('#9fa8da')),
+            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+            ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+            ('LEFTPADDING', (0, 0), (-1, -1), 8),
+            ('RIGHTPADDING', (0, 0), (-1, -1), 8),
+        ]))
+        story.append(signature_block)
+    else:
         story.append(Paragraph('(signature not available)', styles['Italic']))
-        story.append(Spacer(1, 1 * cm))
+
+    story.append(Spacer(1, 0.4 * cm))
+
+    # --- Attached identity documents (profile photo + ID photo) ---
+    story.append(Paragraph('Attached Identity Documents', section_style))
+    profile_img = _load_image_flowable(agreement, 'profile_photo', width=6.5 * cm, height=4.2 * cm)
+    id_img = _load_image_flowable(agreement, 'photo_of_userID', width=6.5 * cm, height=4.2 * cm)
+    attachments_table = Table(
+        [
+            [
+                Paragraph('Profile Photo', label_style),
+                Paragraph('Government ID / Identity Document', label_style),
+            ],
+            [
+                profile_img if profile_img else Paragraph('(not available)', styles['Italic']),
+                id_img if id_img else Paragraph('(not available)', styles['Italic']),
+            ],
+        ],
+        colWidths=[8.25 * cm, 8.25 * cm],
+        rowHeights=[0.7 * cm, 4.8 * cm],
+    )
+    attachments_table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), LIGHT_ROW),
+        ('GRID', (0, 0), (-1, -1), 0.4, HexColor('#c5cae9')),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+        ('TOPPADDING', (0, 0), (-1, -1), 5),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+    ]))
+    story.append(attachments_table)
 
     generated_at = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
-    story.append(Spacer(1, 0.8 * cm))
+    story.append(Spacer(1, 0.5 * cm))
     story.append(Paragraph(
         f'Generated automatically on {generated_at} · '
         f'Digital Agreement Signing Platform', footer
     ))
 
-    # --- Page 2: Certificate of Completion ---
+    # --- Final Page: Certificate of Completion ---
     story.append(PageBreak())
     story.append(Paragraph('Certificate of Completion', title_style))
     story.append(Paragraph('Cryptographic Verification &amp; Audit Record', subtitle_style))
@@ -258,6 +347,8 @@ def generate_agreement_pdf(agreement, verification_url=None) -> bytes:
     ))
 
     doc.build(story)
-    pdf_bytes = buffer.getvalue()
+    summary_bytes = buffer.getvalue()
     buffer.close()
-    return pdf_bytes
+
+    template_bytes = _get_original_template_pdf_bytes(agreement)
+    return _merge_with_template(template_bytes, summary_bytes)

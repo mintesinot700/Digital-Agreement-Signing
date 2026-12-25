@@ -538,6 +538,7 @@ class AgreementVerificationAPITest(AgreementTestBase):
         self.assertEqual(response.status_code, 404)
 
     def test_summary_pdf_includes_certificate_page(self):
+        from pypdf import PdfReader
         self.client.force_authenticate(user=self.user)
         create_res = self.client.post(
             AGREEMENT_URL, base_agreement_payload(self.template.id), format='multipart'
@@ -547,7 +548,39 @@ class AgreementVerificationAPITest(AgreementTestBase):
         self.assertEqual(pdf_res.status_code, 200)
         pdf_bytes = b''.join(pdf_res.streaming_content)
         self.assertTrue(pdf_bytes.startswith(b'%PDF'))
-        # ReportLab writes one /Type /Page object per page (2 pages: Summary + Certificate).
-        self.assertGreaterEqual(pdf_bytes.count(b'/Type /Page\n'), 2)
+        reader = PdfReader(io.BytesIO(pdf_bytes))
+        # Original template (1 page) + Summary/Signature/Attachments + Certificate of Completion
+        self.assertGreaterEqual(len(reader.pages), 3)
+
+    def test_media_and_pdf_survive_missing_disk_files(self):
+        self.client.force_authenticate(user=self.user)
+        create_res = self.client.post(
+            AGREEMENT_URL, base_agreement_payload(self.template.id), format='multipart'
+        )
+        self.assertEqual(create_res.status_code, 201)
+        agreement = Agreement.objects.get(pk=create_res.data['id'])
+        self.assertTrue(agreement.signature_data)
+        self.assertTrue(agreement.profile_photo_data)
+        self.assertTrue(agreement.photo_of_userID_data)
+
+        # Simulate ephemeral Cloud Run restart wiping local media files.
+        for field_name in ('signature', 'profile_photo', 'photo_of_userID'):
+            stored = getattr(agreement, field_name)
+            if stored and stored.storage.exists(stored.name):
+                stored.storage.delete(stored.name)
+
+        # Authenticated file endpoints must still serve from DB copy.
+        for field_name in ('signature', 'profile_photo', 'photo_of_userID'):
+            file_res = self.client.get(f'/api/agreement/{agreement.id}/file/{field_name}/')
+            self.assertEqual(file_res.status_code, 200)
+            self.assertTrue(b''.join(file_res.streaming_content))
+
+        # Summary PDF must still render without "(signature not available)".
+        pdf_res = self.client.get(f'/api/agreement/{agreement.id}/pdf/')
+        self.assertEqual(pdf_res.status_code, 200)
+        from pypdf import PdfReader
+        reader = PdfReader(io.BytesIO(b''.join(pdf_res.streaming_content)))
+        extracted = '\n'.join(page.extract_text() or '' for page in reader.pages)
+        self.assertNotIn('(signature not available)', extracted)
 
 

@@ -49,7 +49,14 @@ class AgreementSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Agreement
-        fields = '__all__'
+        exclude = [
+            'profile_photo_data',
+            'profile_photo_mime',
+            'photo_of_userID_data',
+            'photo_of_userID_mime',
+            'signature_data',
+            'signature_mime',
+        ]
         read_only_fields = [
             'submited_date',
             'user',

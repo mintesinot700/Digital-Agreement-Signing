@@ -137,16 +137,16 @@ class AgreementFileView(APIView):
                 or agreement.user_id == request.user.id):
             return Response({'detail': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
 
-        stored = getattr(agreement, field_name, None)
-        if not stored or stored.name in ('', 'unknown') or not stored.storage.exists(stored.name):
+        content, content_type = agreement.get_file_bytes(field_name)
+        if not content:
             return Response({'detail': 'File not found.'}, status=status.HTTP_404_NOT_FOUND)
 
-        content_type, _ = mimetypes.guess_type(stored.name)
+        stored = getattr(agreement, field_name, None)
+        filename = Path(stored.name).name if stored and stored.name else f'{field_name}.png'
         response = FileResponse(
-            stored.open('rb'),
+            BytesIO(content),
             content_type=content_type or 'application/octet-stream',
         )
-        filename = Path(stored.name).name
         response['Content-Disposition'] = f'inline; filename="{filename}"'
         response['X-Content-Type-Options'] = 'nosniff'
         response['Cache-Control'] = 'private, max-age=300'
@@ -254,13 +254,15 @@ def pdf_sample_view(request):
 
 def pdf_file_view(request, pk):
     pdf = get_object_or_404(Pdf_agreement, pk=pk)
-    stored = pdf.pdf_file
-    if not stored or stored.name in ('', 'unknown') or not stored.storage.exists(stored.name):
-        response = FileResponse(SAMPLE_AGREEMENT_PDF.open('rb'), content_type='application/pdf')
-        response['Content-Disposition'] = 'inline; filename="sample_rental_agreement.pdf"'
+    pdf_bytes = pdf.get_pdf_bytes()
+    if pdf_bytes:
+        filename = Path(pdf.pdf_file.name).name if pdf.pdf_file and pdf.pdf_file.name not in ('', 'unknown') else 'agreement.pdf'
+        response = FileResponse(BytesIO(pdf_bytes), content_type='application/pdf')
+        response['Content-Disposition'] = f'inline; filename="{filename}"'
         response['X-Frame-Options'] = 'ALLOWALL'  # allows iframe embedding for this response only
         return response
-    response = FileResponse(stored.open(), content_type='application/pdf')
+    response = FileResponse(SAMPLE_AGREEMENT_PDF.open('rb'), content_type='application/pdf')
+    response['Content-Disposition'] = 'inline; filename="sample_rental_agreement.pdf"'
     response['X-Frame-Options'] = 'ALLOWALL'  # allows iframe embedding for this response only
     return response
 

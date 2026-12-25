@@ -1,5 +1,6 @@
 import hashlib
 import json
+import mimetypes
 import re
 import uuid
 
@@ -25,6 +26,39 @@ class Pdf_agreement(models.Model):
             FileExtensionValidator(['pdf', 'PDF']),
         ]
     )
+
+    pdf_data = models.BinaryField(
+        null=True,
+        blank=True,
+        editable=False,
+        help_text='Raw PDF bytes stored in the database so templates survive ephemeral restarts.',
+    )
+
+    def get_pdf_bytes(self):
+        if self.pdf_file and self.pdf_file.name not in ('', 'unknown'):
+            try:
+                if self.pdf_file.storage.exists(self.pdf_file.name):
+                    with self.pdf_file.open('rb') as f:
+                        return f.read()
+            except Exception:
+                pass
+        if self.pdf_data:
+            return bytes(self.pdf_data)
+        return None
+
+    def save(self, *args, **kwargs):
+        if self.pdf_file and self.pdf_file.name not in ('', 'unknown'):
+            try:
+                if not getattr(self.pdf_file, '_committed', True):
+                    self.pdf_file.open('rb')
+                    self.pdf_data = self.pdf_file.read()
+                    self.pdf_file.seek(0)
+                elif not self.pdf_data and self.pdf_file.storage.exists(self.pdf_file.name):
+                    with self.pdf_file.open('rb') as f:
+                        self.pdf_data = f.read()
+            except Exception:
+                pass
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return self.type_of_agreement
@@ -243,10 +277,61 @@ class Agreement(models.Model):
         help_text='Client User-Agent captured at submission time.',
     )
 
+# Persistent DB copies so uploads survive ephemeral container restarts
+    profile_photo_data = models.BinaryField(null=True, blank=True, editable=False)
+    profile_photo_mime = models.CharField(max_length=100, blank=True, default='')
+    photo_of_userID_data = models.BinaryField(null=True, blank=True, editable=False)
+    photo_of_userID_mime = models.CharField(max_length=100, blank=True, default='')
+    signature_data = models.BinaryField(null=True, blank=True, editable=False)
+    signature_mime = models.CharField(max_length=100, blank=True, default='')
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         # Snapshot the loaded status so signals can detect status changes.
         self._original_status = self.status
+
+    def get_file_bytes(self, field_name):
+        """Return (bytes, mime_type) for profile_photo, photo_of_userID, or signature.
+        Checks file storage first, then falls back to the PostgreSQL copy."""
+        if field_name not in ('profile_photo', 'photo_of_userID', 'signature'):
+            return None, None
+        stored = getattr(self, field_name, None)
+        if stored and getattr(stored, 'name', '') not in ('', 'unknown'):
+            try:
+                if stored.storage.exists(stored.name):
+                    with stored.open('rb') as f:
+                        content = f.read()
+                    mime = getattr(self, f'{field_name}_mime', '') or mimetypes.guess_type(stored.name)[0] or 'image/png'
+                    return content, mime
+            except Exception:
+                pass
+        raw = getattr(self, f'{field_name}_data', None)
+        if raw:
+            mime = getattr(self, f'{field_name}_mime', '') or 'image/png'
+            return bytes(raw), mime
+        return None, None
+
+    def _capture_media_bytes(self):
+        for field_name in ('profile_photo', 'photo_of_userID', 'signature'):
+            stored = getattr(self, field_name, None)
+            if not stored or getattr(stored, 'name', '') in ('', 'unknown'):
+                continue
+            data_attr = f'{field_name}_data'
+            mime_attr = f'{field_name}_mime'
+            try:
+                if not getattr(stored, '_committed', True):
+                    stored.open('rb')
+                    setattr(self, data_attr, stored.read())
+                    stored.seek(0)
+                    mime = getattr(stored, 'content_type', None) or mimetypes.guess_type(stored.name)[0] or 'image/png'
+                    setattr(self, mime_attr, mime)
+                elif not getattr(self, data_attr, None) and stored.storage.exists(stored.name):
+                    with stored.open('rb') as f:
+                        setattr(self, data_attr, f.read())
+                    mime = mimetypes.guess_type(stored.name)[0] or 'image/png'
+                    setattr(self, mime_attr, mime)
+            except Exception:
+                pass
 
     def compute_document_hash(self) -> str:
         """Compute a SHA-256 hex digest over the canonical agreement payload,
@@ -269,30 +354,23 @@ class Agreement(models.Model):
         digest.update(json.dumps(payload, sort_keys=True, ensure_ascii=True).encode('utf-8'))
 
         # Include template PDF bytes if attached and accessible
-        if self.pdf_agreement_id and self.pdf_agreement and self.pdf_agreement.pdf_file:
-            pdf_field = self.pdf_agreement.pdf_file
-            try:
-                if pdf_field.name not in ('', 'unknown') and pdf_field.storage.exists(pdf_field.name):
-                    with pdf_field.open('rb') as f:
-                        digest.update(b'|PDF|')
-                        digest.update(f.read())
-            except Exception:
-                pass
+        if self.pdf_agreement_id and self.pdf_agreement:
+            pdf_bytes = self.pdf_agreement.get_pdf_bytes()
+            if pdf_bytes:
+                digest.update(b'|PDF|')
+                digest.update(pdf_bytes)
 
         # Include signature image bytes if attached and accessible
-        if self.signature and self.signature.name not in ('', 'unknown'):
-            try:
-                if self.signature.storage.exists(self.signature.name):
-                    with self.signature.open('rb') as f:
-                        digest.update(b'|SIG|')
-                        digest.update(f.read())
-            except Exception:
-                pass
+        sig_bytes, _ = self.get_file_bytes('signature')
+        if sig_bytes:
+            digest.update(b'|SIG|')
+            digest.update(sig_bytes)
 
         return digest.hexdigest()
 
     def save(self, *args, **kwargs):
         is_new = self._state.adding
+        self._capture_media_bytes()
         super().save(*args, **kwargs)
         if is_new and not self.document_hash:
             self.document_hash = self.compute_document_hash()
